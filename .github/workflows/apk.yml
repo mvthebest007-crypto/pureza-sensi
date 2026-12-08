@@ -41,12 +41,11 @@ jobs:
           from PIL import Image
 
           app = Path("pureza_app")
-
           pubspec = app / "pubspec.yaml"
           texto = pubspec.read_text()
           texto = texto.replace(
-              "flutter:\n",
-              "flutter:\n  assets:\n    - assets/logo.png\n",
+              "\nflutter:\n",
+              "\nflutter:\n  assets:\n    - assets/logo.png\n",
               1,
           )
           pubspec.write_text(texto)
@@ -59,7 +58,6 @@ jobs:
               "xxhdpi": 144,
               "xxxhdpi": 192,
           }
-
           for densidade, tamanho in tamanhos.items():
               logo = imagem.copy()
               logo.thumbnail((tamanho, tamanho))
@@ -92,14 +90,12 @@ jobs:
           import io.flutter.plugin.common.MethodChannel
 
           class MainActivity : FlutterActivity() {
-              private val channel = "pureza/device"
-
               override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
                   super.configureFlutterEngine(flutterEngine)
 
                   MethodChannel(
                       flutterEngine.dartExecutor.binaryMessenger,
-                      channel
+                      "pureza/device"
                   ).setMethodCallHandler { call, result ->
                       when (call.method) {
                           "info" -> {
@@ -109,24 +105,20 @@ jobs:
                                   manager.getMemoryInfo(memory)
 
                                   val storage = StatFs(Environment.getDataDirectory().path)
-                                  val totalStorage = storage.totalBytes
-                                  val freeStorage = storage.availableBytes
-
                                   val battery = registerReceiver(
                                       null,
                                       IntentFilter(Intent.ACTION_BATTERY_CHANGED)
                                   )
                                   val temp = battery?.getIntExtra(
-                                      BatteryManager.EXTRA_TEMPERATURE,
-                                      -1
+                                      BatteryManager.EXTRA_TEMPERATURE, -1
                                   ) ?: -1
 
                                   result.success(
                                       mapOf(
                                           "ramTotal" to memory.totalMem,
                                           "ramUsed" to (memory.totalMem - memory.availMem),
-                                          "storageTotal" to totalStorage,
-                                          "storageUsed" to (totalStorage - freeStorage),
+                                          "storageTotal" to storage.totalBytes,
+                                          "storageUsed" to (storage.totalBytes - storage.availableBytes),
                                           "batteryTemp" to if (temp >= 0) temp / 10.0 else null
                                       )
                                   )
@@ -209,36 +201,18 @@ jobs:
           }
 
           const options = <Option>[
-            Option(
-              Icons.my_location,
-              'Minha Sensi',
-              'Ajuste sua sensibilidade',
-            ),
-            Option(
-              Icons.rocket_launch,
-              'Otimização',
-              'Opções para seu jogo',
-            ),
-            Option(
-              Icons.phone_android,
-              'Meu celular',
-              'Conheça seu aparelho',
-            ),
-            Option(
-              Icons.near_me,
-              'Minha Seta',
-              'Personalize sua seta',
-            ),
-            Option(
-              Icons.tune,
-              'Configurações da Mira',
-              'Ajustes para sua mira',
-            ),
-            Option(
-              Icons.info_outline,
-              'Sobre o App',
-              'Conheça o Pureza Sensi',
-            ),
+            Option(Icons.my_location, 'Minha Sensi',
+                'Ajuste sua sensibilidade'),
+            Option(Icons.rocket_launch, 'Otimização',
+                'Opções para seu jogo'),
+            Option(Icons.phone_android, 'Meu celular',
+                'Conheça seu aparelho'),
+            Option(Icons.near_me, 'Minha Seta',
+                'Personalize sua seta'),
+            Option(Icons.tune, 'Configurações da Mira',
+                'Ajustes para sua mira'),
+            Option(Icons.info_outline, 'Sobre o App',
+                'Conheça o Pureza Sensi'),
           ];
 
           void openPage(BuildContext context, Widget page) {
@@ -287,7 +261,6 @@ jobs:
                 vsync: this,
                 duration: const Duration(milliseconds: 1600),
               )..repeat(reverse: true);
-
               gear = AnimationController(
                 vsync: this,
                 duration: const Duration(milliseconds: 450),
@@ -465,12 +438,7 @@ jobs:
                         child: Row(
                           mainAxisAlignment: MainAxisAlignment.spaceAround,
                           children: [
-                            bottomButton(
-                              Icons.home,
-                              'Início',
-                              true,
-                              () {},
-                            ),
+                            bottomButton(Icons.home, 'Início', true, () {}),
                             bottomButton(
                               Icons.bar_chart,
                               'Desempenho',
@@ -585,11 +553,7 @@ jobs:
                               shape: BoxShape.circle,
                               color: purple.withOpacity(0.12),
                             ),
-                            child: Icon(
-                              option.icon,
-                              color: purple,
-                              size: 30,
-                            ),
+                            child: Icon(option.icon, color: purple, size: 30),
                           ),
                           const SizedBox(width: 16),
                           Expanded(
