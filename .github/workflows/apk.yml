@@ -3,15 +3,17 @@ name: Gerar APK Pureza Sensi
 on:
   workflow_dispatch:
   push:
+    branches: [main]
     paths:
       - '.github/workflows/apk.yml'
+      - 'logo.png'
 
 jobs:
   build:
     runs-on: ubuntu-latest
 
     steps:
-      - name: Baixar repositorio
+      - name: Baixar arquivos
         uses: actions/checkout@v4
 
       - name: Instalar Java
@@ -28,13 +30,153 @@ jobs:
       - name: Criar aplicativo
         run: |
           flutter create --platforms=android --org com.purezasensi pureza_app
+
+          mkdir -p pureza_app/assets
+          cp logo.png pureza_app/assets/logo.png
+
+          python3 -m pip install Pillow
+
+          python3 - <<'PY'
+          from pathlib import Path
+          from PIL import Image
+
+          app = Path("pureza_app")
+
+          pubspec = app / "pubspec.yaml"
+          texto = pubspec.read_text()
+          texto = texto.replace(
+              "flutter:\n",
+              "flutter:\n  assets:\n    - assets/logo.png\n",
+              1,
+          )
+          pubspec.write_text(texto)
+
+          imagem = Image.open("logo.png").convert("RGB")
+          tamanhos = {
+              "mdpi": 48,
+              "hdpi": 72,
+              "xhdpi": 96,
+              "xxhdpi": 144,
+              "xxxhdpi": 192,
+          }
+
+          for densidade, tamanho in tamanhos.items():
+              logo = imagem.copy()
+              logo.thumbnail((tamanho, tamanho))
+              icone = Image.new("RGB", (tamanho, tamanho), "black")
+              icone.paste(
+                  logo,
+                  ((tamanho - logo.width) // 2,
+                   (tamanho - logo.height) // 2),
+              )
+              pasta = app / "android/app/src/main/res" / f"mipmap-{densidade}"
+              pasta.mkdir(parents=True, exist_ok=True)
+              icone.save(pasta / "ic_launcher.png")
+          PY
+
+          sed -i 's/android:label="pureza_app"/android:label="Pureza Sensi"/' pureza_app/android/app/src/main/AndroidManifest.xml
+
+          cat > pureza_app/android/app/src/main/kotlin/com/purezasensi/pureza_app/MainActivity.kt <<'KOTLIN'
+          package com.purezasensi.pureza_app
+
+          import android.app.ActivityManager
+          import android.content.Context
+          import android.content.Intent
+          import android.content.IntentFilter
+          import android.os.BatteryManager
+          import android.os.Environment
+          import android.os.StatFs
+          import android.provider.Settings
+          import io.flutter.embedding.android.FlutterActivity
+          import io.flutter.embedding.engine.FlutterEngine
+          import io.flutter.plugin.common.MethodChannel
+
+          class MainActivity : FlutterActivity() {
+              private val channel = "pureza/device"
+
+              override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
+                  super.configureFlutterEngine(flutterEngine)
+
+                  MethodChannel(
+                      flutterEngine.dartExecutor.binaryMessenger,
+                      channel
+                  ).setMethodCallHandler { call, result ->
+                      when (call.method) {
+                          "info" -> {
+                              try {
+                                  val manager = getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
+                                  val memory = ActivityManager.MemoryInfo()
+                                  manager.getMemoryInfo(memory)
+
+                                  val storage = StatFs(Environment.getDataDirectory().path)
+                                  val totalStorage = storage.totalBytes
+                                  val freeStorage = storage.availableBytes
+
+                                  val battery = registerReceiver(
+                                      null,
+                                      IntentFilter(Intent.ACTION_BATTERY_CHANGED)
+                                  )
+                                  val temp = battery?.getIntExtra(
+                                      BatteryManager.EXTRA_TEMPERATURE,
+                                      -1
+                                  ) ?: -1
+
+                                  result.success(
+                                      mapOf(
+                                          "ramTotal" to memory.totalMem,
+                                          "ramUsed" to (memory.totalMem - memory.availMem),
+                                          "storageTotal" to totalStorage,
+                                          "storageUsed" to (totalStorage - freeStorage),
+                                          "batteryTemp" to if (temp >= 0) temp / 10.0 else null
+                                      )
+                                  )
+                              } catch (e: Exception) {
+                                  result.error("INFO_ERROR", e.message, null)
+                              }
+                          }
+
+                          "storage" -> {
+                              try {
+                                  startActivity(Intent(Settings.ACTION_INTERNAL_STORAGE_SETTINGS))
+                                  result.success(true)
+                              } catch (e: Exception) {
+                                  try {
+                                      startActivity(Intent(Settings.ACTION_SETTINGS))
+                                      result.success(true)
+                                  } catch (err: Exception) {
+                                      result.error("SETTINGS_ERROR", err.message, null)
+                                  }
+                              }
+                          }
+
+                          else -> result.notImplemented()
+                      }
+                  }
+              }
+          }
+          KOTLIN
+
           cat > pureza_app/lib/main.dart <<'DART'
+          import 'dart:async';
+          import 'dart:math' as math;
           import 'package:flutter/material.dart';
+          import 'package:flutter/services.dart';
 
-          const roxo = Color(0xFFAD18FF);
-          const fundo = Color(0xFF07040C);
+          const purple = Color(0xFFB11CFF);
+          const background = Color(0xFF07040B);
+          const channel = MethodChannel('pureza/device');
 
-          void main() => runApp(const PurezaApp());
+          void main() {
+            WidgetsFlutterBinding.ensureInitialized();
+            SystemChrome.setSystemUIOverlayStyle(
+              const SystemUiOverlayStyle(
+                statusBarColor: Colors.transparent,
+                statusBarIconBrightness: Brightness.light,
+                systemNavigationBarColor: background,
+              ),
+            );
+            runApp(const PurezaApp());
+          }
 
           class PurezaApp extends StatelessWidget {
             const PurezaApp({super.key});
@@ -46,240 +188,306 @@ jobs:
                 title: 'Pureza Sensi',
                 theme: ThemeData(
                   brightness: Brightness.dark,
-                  scaffoldBackgroundColor: fundo,
+                  scaffoldBackgroundColor: background,
                   colorScheme: ColorScheme.fromSeed(
-                    seedColor: roxo,
+                    seedColor: purple,
                     brightness: Brightness.dark,
                   ),
                   useMaterial3: true,
                 ),
-                home: const Inicio(),
+                home: const Home(),
               );
             }
           }
 
-          class Inicio extends StatefulWidget {
-            const Inicio({super.key});
+          class Option {
+            final IconData icon;
+            final String title;
+            final String subtitle;
 
-            @override
-            State<Inicio> createState() => _InicioState();
+            const Option(this.icon, this.title, this.subtitle);
           }
 
-          class _InicioState extends State<Inicio>
-              with SingleTickerProviderStateMixin {
-            late final AnimationController brilho;
+          const options = <Option>[
+            Option(
+              Icons.my_location,
+              'Minha Sensi',
+              'Ajuste sua sensibilidade',
+            ),
+            Option(
+              Icons.rocket_launch,
+              'Otimização',
+              'Opções para seu jogo',
+            ),
+            Option(
+              Icons.phone_android,
+              'Meu celular',
+              'Conheça seu aparelho',
+            ),
+            Option(
+              Icons.near_me,
+              'Minha Seta',
+              'Personalize sua seta',
+            ),
+            Option(
+              Icons.tune,
+              'Configurações da Mira',
+              'Ajustes para sua mira',
+            ),
+            Option(
+              Icons.info_outline,
+              'Sobre o App',
+              'Conheça o Pureza Sensi',
+            ),
+          ];
 
-            final opcoes = <(IconData, String, String)>[
-              (Icons.my_location, 'Minha Sensi', 'Ajuste sua sensibilidade'),
-              (Icons.rocket_launch, 'Otimização', 'Opções para seu jogo'),
-              (Icons.phone_android, 'Meu celular', 'Conheça seu aparelho'),
-              (Icons.near_me, 'Minha Seta', 'Personalize sua seta'),
-              (Icons.tune, 'Configurações da Mira', 'Ajustes para sua mira'),
-              (Icons.info_outline, 'Sobre o App', 'Conheça o Pureza Sensi'),
-            ];
+          void openPage(BuildContext context, Widget page) {
+            Navigator.of(context).push(
+              PageRouteBuilder(
+                transitionDuration: const Duration(milliseconds: 400),
+                reverseTransitionDuration: const Duration(milliseconds: 300),
+                pageBuilder: (_, animation, __) => page,
+                transitionsBuilder: (_, animation, __, child) {
+                  final curve = CurvedAnimation(
+                    parent: animation,
+                    curve: Curves.easeOutCubic,
+                  );
+                  return FadeTransition(
+                    opacity: curve,
+                    child: SlideTransition(
+                      position: Tween<Offset>(
+                        begin: const Offset(0.12, 0),
+                        end: Offset.zero,
+                      ).animate(curve),
+                      child: child,
+                    ),
+                  );
+                },
+              ),
+            );
+          }
+
+          class Home extends StatefulWidget {
+            const Home({super.key});
+
+            @override
+            State<Home> createState() => _HomeState();
+          }
+
+          class _HomeState extends State<Home>
+              with TickerProviderStateMixin {
+            late final AnimationController glow;
+            late final AnimationController gear;
+            final scaffoldKey = GlobalKey<ScaffoldState>();
 
             @override
             void initState() {
               super.initState();
-              brilho = AnimationController(
+              glow = AnimationController(
                 vsync: this,
-                duration: const Duration(seconds: 2),
+                duration: const Duration(milliseconds: 1600),
               )..repeat(reverse: true);
+
+              gear = AnimationController(
+                vsync: this,
+                duration: const Duration(milliseconds: 450),
+              );
             }
 
             @override
             void dispose() {
-              brilho.dispose();
+              glow.dispose();
+              gear.dispose();
               super.dispose();
             }
 
-            void abrir(String titulo, IconData icone) {
-              Navigator.of(context).push(
-                PageRouteBuilder(
-                  transitionDuration: const Duration(milliseconds: 400),
-                  reverseTransitionDuration: const Duration(milliseconds: 300),
-                  pageBuilder: (_, animation, __) =>
-                      PaginaDetalhe(titulo: titulo, icone: icone),
-                  transitionsBuilder: (_, animation, __, child) {
-                    final curva = CurvedAnimation(
-                      parent: animation,
-                      curve: Curves.easeOutCubic,
-                    );
-                    return FadeTransition(
-                      opacity: curva,
-                      child: SlideTransition(
-                        position: Tween<Offset>(
-                          begin: const Offset(0.12, 0),
-                          end: Offset.zero,
-                        ).animate(curva),
-                        child: child,
-                      ),
-                    );
-                  },
+            Future<void> openSettings() async {
+              await gear.forward(from: 0);
+              if (!mounted) return;
+              openPage(
+                context,
+                const EmptyPage(
+                  title: 'Configurações adicionais',
+                  icon: Icons.settings,
                 ),
+              );
+            }
+
+            void openOption(Option option) {
+              openPage(
+                context,
+                EmptyPage(title: option.title, icon: option.icon),
               );
             }
 
             @override
             Widget build(BuildContext context) {
               return Scaffold(
-                body: SafeArea(
-                  child: Stack(
-                    children: [
-                      Positioned(
-                        top: -80,
-                        right: -90,
-                        child: IgnorePointer(
-                          child: Container(
-                            width: 230,
-                            height: 230,
-                            decoration: BoxDecoration(
-                              shape: BoxShape.circle,
-                              boxShadow: [
-                                BoxShadow(
-                                  color: roxo.withOpacity(0.16),
-                                  blurRadius: 100,
-                                  spreadRadius: 20,
-                                ),
-                              ],
-                            ),
+                key: scaffoldKey,
+                drawer: Drawer(
+                  backgroundColor: const Color(0xFF10091A),
+                  child: SafeArea(
+                    child: ListView(
+                      children: [
+                        Padding(
+                          padding: const EdgeInsets.all(16),
+                          child: Image.asset(
+                            'assets/logo.png',
+                            height: 110,
+                            fit: BoxFit.contain,
                           ),
                         ),
+                        const Divider(color: Colors.white12),
+                        ...options.map(
+                          (option) => ListTile(
+                            leading: Icon(option.icon, color: purple),
+                            title: Text(option.title),
+                            onTap: () {
+                              Navigator.pop(context);
+                              openOption(option);
+                            },
+                          ),
+                        ),
+                        const Divider(color: Colors.white12),
+                        ListTile(
+                          leading: const Icon(Icons.bar_chart, color: purple),
+                          title: const Text('Desempenho'),
+                          onTap: () {
+                            Navigator.pop(context);
+                            openPage(context, const PerformancePage());
+                          },
+                        ),
+                        ListTile(
+                          leading: const Icon(Icons.person, color: purple),
+                          title: const Text('Perfil'),
+                          onTap: () {
+                            Navigator.pop(context);
+                            openPage(context, const ProfilePage());
+                          },
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+                body: SafeArea(
+                  child: Column(
+                    children: [
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(12, 4, 12, 0),
+                        child: Row(
+                          children: [
+                            IconButton(
+                              onPressed: () =>
+                                  scaffoldKey.currentState?.openDrawer(),
+                              icon: const Icon(
+                                Icons.menu,
+                                color: purple,
+                                size: 30,
+                              ),
+                            ),
+                            Expanded(
+                              child: Image.asset(
+                                'assets/logo.png',
+                                height: 100,
+                                fit: BoxFit.contain,
+                              ),
+                            ),
+                            IconButton(
+                              onPressed: openSettings,
+                              icon: AnimatedBuilder(
+                                animation: gear,
+                                builder: (_, child) => Transform.rotate(
+                                  angle: gear.value * 2 * math.pi,
+                                  child: child,
+                                ),
+                                child: const Icon(
+                                  Icons.settings,
+                                  color: purple,
+                                  size: 29,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
                       ),
-                      Column(
-                        children: [
-                          Padding(
-                            padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
-                            child: Row(
-                              children: [
-                                IconButton(
-                                  onPressed: () => abrir('Menu', Icons.menu),
-                                  icon: const Icon(Icons.menu, color: roxo),
-                                ),
-                                const Spacer(),
-                                const Icon(
-                                  Icons.workspace_premium,
-                                  color: roxo,
-                                  size: 38,
-                                ),
-                                const SizedBox(width: 8),
-                                const Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    Text(
-                                      'PUREZA',
-                                      style: TextStyle(
-                                        fontSize: 23,
-                                        height: 1,
-                                        fontStyle: FontStyle.italic,
-                                        fontWeight: FontWeight.w900,
-                                        letterSpacing: 1,
-                                      ),
-                                    ),
-                                    Text(
-                                      'SENSI',
-                                      style: TextStyle(
-                                        color: roxo,
-                                        fontSize: 23,
-                                        height: 1,
-                                        fontStyle: FontStyle.italic,
-                                        fontWeight: FontWeight.w900,
-                                        letterSpacing: 2,
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                                const Spacer(),
-                                IconButton(
-                                  onPressed: () =>
-                                      abrir('Configurações', Icons.settings),
-                                  icon: const Icon(
-                                    Icons.settings,
-                                    color: Colors.white,
-                                  ),
-                                ),
-                              ],
+                      Expanded(
+                        child: ListView(
+                          padding: const EdgeInsets.fromLTRB(20, 12, 20, 20),
+                          children: [
+                            const SizedBox(height: 8),
+                            const Text(
+                              'Bem-vindo(a)!',
+                              textAlign: TextAlign.center,
+                              style: TextStyle(
+                                fontSize: 29,
+                                fontWeight: FontWeight.w900,
+                                fontStyle: FontStyle.italic,
+                              ),
                             ),
-                          ),
-                          Expanded(
-                            child: ListView(
-                              padding: const EdgeInsets.fromLTRB(20, 20, 20, 20),
-                              children: [
-                                const SizedBox(height: 12),
-                                const Text(
-                                  'Bem-vindo(a)!',
-                                  textAlign: TextAlign.center,
-                                  style: TextStyle(
-                                    fontSize: 30,
-                                    fontWeight: FontWeight.w900,
-                                    fontStyle: FontStyle.italic,
-                                  ),
-                                ),
-                                const SizedBox(height: 4),
-                                const Text(
-                                  'Pureza Sensi',
-                                  textAlign: TextAlign.center,
-                                  style: TextStyle(
-                                    color: roxo,
-                                    fontSize: 21,
-                                    fontWeight: FontWeight.w600,
-                                  ),
-                                ),
-                                const SizedBox(height: 28),
-                                ...opcoes.map(
-                                  (item) => Padding(
-                                    padding: const EdgeInsets.only(bottom: 15),
-                                    child: CartaoNeon(
-                                      brilho: brilho,
-                                      icone: item.$1,
-                                      titulo: item.$2,
-                                      subtitulo: item.$3,
-                                      aoTocar: () => abrir(item.$2, item.$1),
-                                    ),
-                                  ),
-                                ),
-                              ],
+                            const SizedBox(height: 4),
+                            const Text(
+                              'Pureza Sensi',
+                              textAlign: TextAlign.center,
+                              style: TextStyle(
+                                color: purple,
+                                fontSize: 20,
+                                fontWeight: FontWeight.w600,
+                              ),
                             ),
-                          ),
-                          Container(
-                            margin: const EdgeInsets.fromLTRB(16, 4, 16, 12),
-                            padding: const EdgeInsets.symmetric(vertical: 4),
-                            decoration: BoxDecoration(
-                              color: const Color(0xFF100919),
-                              borderRadius: BorderRadius.circular(30),
-                              border: Border.all(color: roxo.withOpacity(0.8)),
-                              boxShadow: [
-                                BoxShadow(
-                                  color: roxo.withOpacity(0.3),
-                                  blurRadius: 15,
+                            const SizedBox(height: 28),
+                            ...options.map(
+                              (option) => Padding(
+                                padding: const EdgeInsets.only(bottom: 16),
+                                child: NeonCard(
+                                  animation: glow,
+                                  option: option,
+                                  onTap: () => openOption(option),
                                 ),
-                              ],
+                              ),
                             ),
-                            child: Row(
-                              mainAxisAlignment: MainAxisAlignment.spaceAround,
-                              children: [
-                                botaoMenu(
-                                  Icons.home,
-                                  'Início',
-                                  true,
-                                  () {},
-                                ),
-                                botaoMenu(
-                                  Icons.bar_chart,
-                                  'Desempenho',
-                                  false,
-                                  () => abrir('Desempenho', Icons.bar_chart),
-                                ),
-                                botaoMenu(
-                                  Icons.person,
-                                  'Perfil',
-                                  false,
-                                  () => abrir('Perfil', Icons.person),
-                                ),
-                              ],
+                          ],
+                        ),
+                      ),
+                      Container(
+                        margin: const EdgeInsets.fromLTRB(16, 4, 16, 12),
+                        padding: const EdgeInsets.symmetric(vertical: 5),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFF100919),
+                          borderRadius: BorderRadius.circular(30),
+                          border: Border.all(color: purple),
+                          boxShadow: [
+                            BoxShadow(
+                              color: purple.withOpacity(0.35),
+                              blurRadius: 18,
                             ),
-                          ),
-                        ],
+                          ],
+                        ),
+                        child: Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceAround,
+                          children: [
+                            bottomButton(
+                              Icons.home,
+                              'Início',
+                              true,
+                              () {},
+                            ),
+                            bottomButton(
+                              Icons.bar_chart,
+                              'Desempenho',
+                              false,
+                              () => openPage(
+                                context,
+                                const PerformancePage(),
+                              ),
+                            ),
+                            bottomButton(
+                              Icons.person,
+                              'Perfil',
+                              false,
+                              () => openPage(context, const ProfilePage()),
+                            ),
+                          ],
+                        ),
                       ),
                     ],
                   ),
@@ -287,30 +495,30 @@ jobs:
               );
             }
 
-            Widget botaoMenu(
-              IconData icone,
-              String texto,
-              bool ativo,
-              VoidCallback aoTocar,
+            Widget bottomButton(
+              IconData icon,
+              String text,
+              bool active,
+              VoidCallback onTap,
             ) {
               return InkWell(
-                onTap: aoTocar,
+                onTap: onTap,
                 borderRadius: BorderRadius.circular(20),
                 child: Padding(
                   padding: const EdgeInsets.symmetric(
-                    horizontal: 12,
+                    horizontal: 10,
                     vertical: 7,
                   ),
                   child: Column(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      Icon(icone, color: ativo ? roxo : Colors.white60),
+                      Icon(icon, color: active ? purple : Colors.white60),
                       const SizedBox(height: 3),
                       Text(
-                        texto,
+                        text,
                         style: TextStyle(
                           fontSize: 12,
-                          color: ativo ? roxo : Colors.white60,
+                          color: active ? purple : Colors.white60,
                         ),
                       ),
                     ],
@@ -320,41 +528,41 @@ jobs:
             }
           }
 
-          class CartaoNeon extends StatelessWidget {
-            final Animation<double> brilho;
-            final IconData icone;
-            final String titulo;
-            final String subtitulo;
-            final VoidCallback aoTocar;
+          class NeonCard extends StatelessWidget {
+            final Animation<double> animation;
+            final Option option;
+            final VoidCallback onTap;
 
-            const CartaoNeon({
+            const NeonCard({
               super.key,
-              required this.brilho,
-              required this.icone,
-              required this.titulo,
-              required this.subtitulo,
-              required this.aoTocar,
+              required this.animation,
+              required this.option,
+              required this.onTap,
             });
 
             @override
             Widget build(BuildContext context) {
               return AnimatedBuilder(
-                animation: brilho,
+                animation: animation,
                 builder: (context, child) {
-                  final intensidade = brilho.value;
+                  final value = animation.value;
                   return Container(
                     decoration: BoxDecoration(
-                      color: const Color(0xFF0D0814),
+                      color: const Color(0xFF0C0712),
                       borderRadius: BorderRadius.circular(24),
                       border: Border.all(
-                        color: roxo.withOpacity(0.4 + intensidade * 0.5),
-                        width: 1.5,
+                        color: Color.lerp(
+                          const Color(0xFF6A00A9),
+                          const Color(0xFFE9A3FF),
+                          value,
+                        )!,
+                        width: 1.5 + value,
                       ),
                       boxShadow: [
                         BoxShadow(
-                          color: roxo.withOpacity(0.15 + intensidade * 0.3),
-                          blurRadius: 8 + intensidade * 12,
-                          spreadRadius: intensidade,
+                          color: purple.withOpacity(0.25 + value * 0.45),
+                          blurRadius: 10 + value * 18,
+                          spreadRadius: value * 2,
                         ),
                       ],
                     ),
@@ -365,7 +573,7 @@ jobs:
                   color: Colors.transparent,
                   child: InkWell(
                     borderRadius: BorderRadius.circular(24),
-                    onTap: aoTocar,
+                    onTap: onTap,
                     child: Padding(
                       padding: const EdgeInsets.all(16),
                       child: Row(
@@ -375,9 +583,13 @@ jobs:
                             height: 56,
                             decoration: BoxDecoration(
                               shape: BoxShape.circle,
-                              color: roxo.withOpacity(0.12),
+                              color: purple.withOpacity(0.12),
                             ),
-                            child: Icon(icone, color: roxo, size: 30),
+                            child: Icon(
+                              option.icon,
+                              color: purple,
+                              size: 30,
+                            ),
                           ),
                           const SizedBox(width: 16),
                           Expanded(
@@ -385,7 +597,7 @@ jobs:
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
                                 Text(
-                                  titulo,
+                                  option.title,
                                   style: const TextStyle(
                                     fontSize: 17,
                                     fontWeight: FontWeight.bold,
@@ -393,7 +605,7 @@ jobs:
                                 ),
                                 const SizedBox(height: 4),
                                 Text(
-                                  subtitulo,
+                                  option.subtitle,
                                   style: const TextStyle(
                                     color: Color(0xFFB3A9C3),
                                     fontSize: 13,
@@ -402,7 +614,7 @@ jobs:
                               ],
                             ),
                           ),
-                          const Icon(Icons.chevron_right, color: roxo),
+                          const Icon(Icons.chevron_right, color: purple),
                         ],
                       ),
                     ),
@@ -412,44 +624,41 @@ jobs:
             }
           }
 
-          class PaginaDetalhe extends StatelessWidget {
-            final String titulo;
-            final IconData icone;
+          class EmptyPage extends StatelessWidget {
+            final String title;
+            final IconData icon;
 
-            const PaginaDetalhe({
+            const EmptyPage({
               super.key,
-              required this.titulo,
-              required this.icone,
+              required this.title,
+              required this.icon,
             });
 
             @override
             Widget build(BuildContext context) {
               return Scaffold(
-                appBar: AppBar(
-                  backgroundColor: fundo,
-                  title: Text(titulo),
-                ),
+                appBar: AppBar(title: Text(title)),
                 body: Center(
                   child: Padding(
                     padding: const EdgeInsets.all(24),
                     child: Column(
                       mainAxisSize: MainAxisSize.min,
                       children: [
-                        Icon(icone, color: roxo, size: 76),
+                        Icon(icon, color: purple, size: 76),
                         const SizedBox(height: 24),
                         Text(
-                          titulo,
+                          title,
                           textAlign: TextAlign.center,
                           style: const TextStyle(
-                            fontSize: 26,
+                            fontSize: 25,
                             fontWeight: FontWeight.bold,
                           ),
                         ),
-                        const SizedBox(height: 12),
+                        const SizedBox(height: 14),
                         const Text(
                           'Em breve',
                           style: TextStyle(
-                            color: roxo,
+                            color: purple,
                             fontSize: 20,
                             fontWeight: FontWeight.bold,
                           ),
@@ -467,8 +676,260 @@ jobs:
               );
             }
           }
+
+          class ProfilePage extends StatelessWidget {
+            const ProfilePage({super.key});
+
+            @override
+            Widget build(BuildContext context) {
+              return Scaffold(
+                appBar: AppBar(title: const Text('Perfil')),
+                body: Center(
+                  child: Padding(
+                    padding: const EdgeInsets.all(24),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        const Icon(
+                          Icons.account_circle,
+                          color: purple,
+                          size: 82,
+                        ),
+                        const SizedBox(height: 20),
+                        const Text(
+                          'Seu perfil',
+                          style: TextStyle(
+                            fontSize: 26,
+                            fontWeight: FontWeight.bold,
+                          ),
+                        ),
+                        const SizedBox(height: 12),
+                        const Text(
+                          'O login com Google será configurado em uma próxima etapa.',
+                          textAlign: TextAlign.center,
+                          style: TextStyle(color: Colors.white70),
+                        ),
+                        const SizedBox(height: 22),
+                        OutlinedButton.icon(
+                          onPressed: () {
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              const SnackBar(
+                                content: Text(
+                                  'Login Google ainda não configurado.',
+                                ),
+                              ),
+                            );
+                          },
+                          icon: const Icon(Icons.login),
+                          label: const Text('Entrar com Google'),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              );
+            }
+          }
+
+          class PerformancePage extends StatefulWidget {
+            const PerformancePage({super.key});
+
+            @override
+            State<PerformancePage> createState() => _PerformancePageState();
+          }
+
+          class _PerformancePageState extends State<PerformancePage> {
+            Timer? timer;
+            Map<Object?, Object?>? info;
+            String? error;
+
+            @override
+            void initState() {
+              super.initState();
+              updateInfo();
+              timer = Timer.periodic(
+                const Duration(seconds: 3),
+                (_) => updateInfo(),
+              );
+            }
+
+            @override
+            void dispose() {
+              timer?.cancel();
+              super.dispose();
+            }
+
+            Future<void> updateInfo() async {
+              try {
+                final result = await channel.invokeMapMethod<Object?, Object?>(
+                  'info',
+                );
+                if (!mounted) return;
+                setState(() {
+                  info = result;
+                  error = null;
+                });
+              } catch (_) {
+                if (!mounted) return;
+                setState(() {
+                  error = 'Não foi possível obter os dados do aparelho.';
+                });
+              }
+            }
+
+            String gb(Object? bytes) {
+              if (bytes is! num) return '--';
+              return '${(bytes / 1073741824).toStringAsFixed(1)} GB';
+            }
+
+            Future<void> openStorage() async {
+              try {
+                await channel.invokeMethod('storage');
+              } catch (_) {
+                if (!mounted) return;
+                ScaffoldMessenger.of(context).showSnackBar(
+                  const SnackBar(
+                    content: Text('Não foi possível abrir as configurações.'),
+                  ),
+                );
+              }
+            }
+
+            Widget dataCard(
+              IconData icon,
+              String title,
+              String value,
+              String subtitle,
+            ) {
+              return Container(
+                margin: const EdgeInsets.only(bottom: 14),
+                padding: const EdgeInsets.all(18),
+                decoration: BoxDecoration(
+                  color: const Color(0xFF130B1C),
+                  borderRadius: BorderRadius.circular(20),
+                  border: Border.all(color: purple.withOpacity(0.65)),
+                  boxShadow: [
+                    BoxShadow(
+                      color: purple.withOpacity(0.16),
+                      blurRadius: 12,
+                    ),
+                  ],
+                ),
+                child: Row(
+                  children: [
+                    Icon(icon, color: purple, size: 32),
+                    const SizedBox(width: 16),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            title,
+                            style: const TextStyle(
+                              fontWeight: FontWeight.bold,
+                              fontSize: 17,
+                            ),
+                          ),
+                          const SizedBox(height: 5),
+                          Text(
+                            value,
+                            style: const TextStyle(
+                              fontSize: 20,
+                              fontWeight: FontWeight.bold,
+                            ),
+                          ),
+                          const SizedBox(height: 3),
+                          Text(
+                            subtitle,
+                            style: const TextStyle(
+                              color: Colors.white60,
+                              fontSize: 12,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              );
+            }
+
+            @override
+            Widget build(BuildContext context) {
+              final temp = info?['batteryTemp'];
+              final tempText = temp is num
+                  ? '${temp.toStringAsFixed(1)} °C'
+                  : 'Indisponível';
+
+              return Scaffold(
+                appBar: AppBar(title: const Text('Desempenho')),
+                body: ListView(
+                  padding: const EdgeInsets.all(20),
+                  children: [
+                    const Text(
+                      'Seu celular agora',
+                      style: TextStyle(
+                        fontSize: 25,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    const Text(
+                      'Dados atualizados aproximadamente a cada 3 segundos.',
+                      style: TextStyle(color: Colors.white60),
+                    ),
+                    const SizedBox(height: 22),
+                    if (error != null)
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: 16),
+                        child: Text(
+                          error!,
+                          style: const TextStyle(color: Colors.redAccent),
+                        ),
+                      ),
+                    dataCard(
+                      Icons.memory,
+                      'Memória RAM',
+                      '${gb(info?['ramUsed'])} / ${gb(info?['ramTotal'])}',
+                      'Memória usada / total',
+                    ),
+                    dataCard(
+                      Icons.storage,
+                      'Armazenamento',
+                      '${gb(info?['storageUsed'])} / ${gb(info?['storageTotal'])}',
+                      'Espaço usado / total',
+                    ),
+                    dataCard(
+                      Icons.thermostat,
+                      'Temperatura da bateria',
+                      tempText,
+                      'Pode variar conforme o aparelho.',
+                    ),
+                    const SizedBox(height: 12),
+                    FilledButton.icon(
+                      onPressed: openStorage,
+                      icon: const Icon(Icons.cleaning_services),
+                      label: const Text('Abrir limpeza do celular'),
+                      style: FilledButton.styleFrom(
+                        backgroundColor: purple,
+                        foregroundColor: Colors.white,
+                        padding: const EdgeInsets.all(17),
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    const Text(
+                      'Abre as configurações do Android. '
+                      'Você escolhe o que limpar; o app não apaga '
+                      'arquivos de outros aplicativos automaticamente.',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(color: Colors.white60),
+                    ),
+                  ],
+                ),
+              );
+            }
+          }
           DART
-          sed -i 's/android:label="pureza_app"/android:label="Pureza Sensi"/' pureza_app/android/app/src/main/AndroidManifest.xml
 
       - name: Gerar APK
         working-directory: pureza_app
