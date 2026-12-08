@@ -2318,4 +2318,3 @@ jobs:
         with:
           name: Pureza-Sensi-APK
           path: pureza_app/build/app/outputs/flutter-apk/app-debug.apk
-```
