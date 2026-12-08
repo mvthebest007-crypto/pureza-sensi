@@ -31,6 +31,9 @@ jobs:
           cat > pureza_app/lib/main.dart <<'DART'
           import 'package:flutter/material.dart';
 
+          const roxo = Color(0xFFAD18FF);
+          const fundo = Color(0xFF07040C);
+
           void main() => runApp(const PurezaApp());
 
           class PurezaApp extends StatelessWidget {
@@ -38,151 +41,428 @@ jobs:
 
             @override
             Widget build(BuildContext context) {
-              const pink = Color(0xFFFF36B7);
               return MaterialApp(
                 debugShowCheckedModeBanner: false,
                 title: 'Pureza Sensi',
                 theme: ThemeData(
                   brightness: Brightness.dark,
-                  scaffoldBackgroundColor: const Color(0xFF0D0B12),
+                  scaffoldBackgroundColor: fundo,
                   colorScheme: ColorScheme.fromSeed(
-                    seedColor: pink,
+                    seedColor: roxo,
                     brightness: Brightness.dark,
                   ),
                   useMaterial3: true,
                 ),
-                home: const Home(),
+                home: const Inicio(),
               );
             }
           }
 
-          class Home extends StatelessWidget {
-            const Home({super.key});
+          class Inicio extends StatefulWidget {
+            const Inicio({super.key});
 
-            void mostrar(BuildContext context, String titulo) {
-              showDialog(
-                context: context,
-                builder: (context) => AlertDialog(
-                  title: Text(titulo),
-                  content: const Text(
-                    'Esta área ainda está em desenvolvimento. '
-                    'Nenhuma alteração foi feita no celular.',
-                  ),
-                  actions: [
-                    TextButton(
-                      onPressed: () => Navigator.pop(context),
-                      child: const Text('OK'),
-                    ),
-                  ],
+            @override
+            State<Inicio> createState() => _InicioState();
+          }
+
+          class _InicioState extends State<Inicio>
+              with SingleTickerProviderStateMixin {
+            late final AnimationController brilho;
+
+            final opcoes = <(IconData, String, String)>[
+              (Icons.my_location, 'Minha Sensi', 'Ajuste sua sensibilidade'),
+              (Icons.rocket_launch, 'Otimização', 'Opções para seu jogo'),
+              (Icons.phone_android, 'Meu celular', 'Conheça seu aparelho'),
+              (Icons.near_me, 'Minha Seta', 'Personalize sua seta'),
+              (Icons.tune, 'Configurações da Mira', 'Ajustes para sua mira'),
+              (Icons.info_outline, 'Sobre o App', 'Conheça o Pureza Sensi'),
+            ];
+
+            @override
+            void initState() {
+              super.initState();
+              brilho = AnimationController(
+                vsync: this,
+                duration: const Duration(seconds: 2),
+              )..repeat(reverse: true);
+            }
+
+            @override
+            void dispose() {
+              brilho.dispose();
+              super.dispose();
+            }
+
+            void abrir(String titulo, IconData icone) {
+              Navigator.of(context).push(
+                PageRouteBuilder(
+                  transitionDuration: const Duration(milliseconds: 400),
+                  reverseTransitionDuration: const Duration(milliseconds: 300),
+                  pageBuilder: (_, animation, __) =>
+                      PaginaDetalhe(titulo: titulo, icone: icone),
+                  transitionsBuilder: (_, animation, __, child) {
+                    final curva = CurvedAnimation(
+                      parent: animation,
+                      curve: Curves.easeOutCubic,
+                    );
+                    return FadeTransition(
+                      opacity: curva,
+                      child: SlideTransition(
+                        position: Tween<Offset>(
+                          begin: const Offset(0.12, 0),
+                          end: Offset.zero,
+                        ).animate(curva),
+                        child: child,
+                      ),
+                    );
+                  },
                 ),
               );
             }
 
             @override
             Widget build(BuildContext context) {
-              const pink = Color(0xFFFF36B7);
-              final itens = <(IconData, String, String)>[
-                (Icons.tune, 'Sensibilidade', 'Suas configurações de jogo'),
-                (Icons.sports_esports, 'Jogos', 'Perfis para seus jogos'),
-                (Icons.phone_android, 'Celular', 'Ajustes do aparelho'),
-                (Icons.battery_charging_full, 'Bateria', 'Dicas de energia'),
-                (Icons.cleaning_services, 'Limpeza', 'Opções de organização'),
-                (Icons.palette, 'Personalizar', 'Visual do aplicativo'),
-              ];
-
               return Scaffold(
-                appBar: AppBar(
-                  backgroundColor: const Color(0xFF0D0B12),
-                  title: const Text(
-                    'PUREZA SENSI',
-                    style: TextStyle(
-                      color: pink,
-                      fontWeight: FontWeight.w900,
-                      letterSpacing: 1.5,
-                    ),
-                  ),
-                ),
-                body: ListView(
-                  padding: const EdgeInsets.all(20),
-                  children: [
-                    const SizedBox(height: 8),
-                    const Text(
-                      'Visão geral',
-                      style: TextStyle(
-                        fontSize: 28,
-                        fontWeight: FontWeight.bold,
-                      ),
-                    ),
-                    const SizedBox(height: 8),
-                    const Text(
-                      'Bem-vindo ao seu painel gamer.',
-                      style: TextStyle(color: Colors.grey),
-                    ),
-                    const SizedBox(height: 24),
-                    Container(
-                      padding: const EdgeInsets.all(20),
-                      decoration: BoxDecoration(
-                        gradient: const LinearGradient(
-                          colors: [Color(0xFF72145D), Color(0xFF221020)],
+                body: SafeArea(
+                  child: Stack(
+                    children: [
+                      Positioned(
+                        top: -80,
+                        right: -90,
+                        child: IgnorePointer(
+                          child: Container(
+                            width: 230,
+                            height: 230,
+                            decoration: BoxDecoration(
+                              shape: BoxShape.circle,
+                              boxShadow: [
+                                BoxShadow(
+                                  color: roxo.withOpacity(0.16),
+                                  blurRadius: 100,
+                                  spreadRadius: 20,
+                                ),
+                              ],
+                            ),
+                          ),
                         ),
-                        borderRadius: BorderRadius.circular(18),
-                        border: Border.all(color: pink.withValues(alpha: 0.5)),
                       ),
-                      child: const Row(
+                      Column(
                         children: [
-                          Icon(Icons.bolt, color: pink, size: 40),
-                          SizedBox(width: 14),
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
+                          Padding(
+                            padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
+                            child: Row(
                               children: [
-                                Text(
-                                  'PUREZA BOOST',
-                                  style: TextStyle(
-                                    fontSize: 18,
-                                    fontWeight: FontWeight.bold,
+                                IconButton(
+                                  onPressed: () => abrir('Menu', Icons.menu),
+                                  icon: const Icon(Icons.menu, color: roxo),
+                                ),
+                                const Spacer(),
+                                const Icon(
+                                  Icons.workspace_premium,
+                                  color: roxo,
+                                  size: 38,
+                                ),
+                                const SizedBox(width: 8),
+                                const Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      'PUREZA',
+                                      style: TextStyle(
+                                        fontSize: 23,
+                                        height: 1,
+                                        fontStyle: FontStyle.italic,
+                                        fontWeight: FontWeight.w900,
+                                        letterSpacing: 1,
+                                      ),
+                                    ),
+                                    Text(
+                                      'SENSI',
+                                      style: TextStyle(
+                                        color: roxo,
+                                        fontSize: 23,
+                                        height: 1,
+                                        fontStyle: FontStyle.italic,
+                                        fontWeight: FontWeight.w900,
+                                        letterSpacing: 2,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                                const Spacer(),
+                                IconButton(
+                                  onPressed: () =>
+                                      abrir('Configurações', Icons.settings),
+                                  icon: const Icon(
+                                    Icons.settings,
+                                    color: Colors.white,
                                   ),
                                 ),
-                                SizedBox(height: 4),
-                                Text('Em breve', style: TextStyle(color: Colors.white70)),
+                              ],
+                            ),
+                          ),
+                          Expanded(
+                            child: ListView(
+                              padding: const EdgeInsets.fromLTRB(20, 20, 20, 20),
+                              children: [
+                                const SizedBox(height: 12),
+                                const Text(
+                                  'Bem-vindo(a)!',
+                                  textAlign: TextAlign.center,
+                                  style: TextStyle(
+                                    fontSize: 30,
+                                    fontWeight: FontWeight.w900,
+                                    fontStyle: FontStyle.italic,
+                                  ),
+                                ),
+                                const SizedBox(height: 4),
+                                const Text(
+                                  'Pureza Sensi',
+                                  textAlign: TextAlign.center,
+                                  style: TextStyle(
+                                    color: roxo,
+                                    fontSize: 21,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                                const SizedBox(height: 28),
+                                ...opcoes.map(
+                                  (item) => Padding(
+                                    padding: const EdgeInsets.only(bottom: 15),
+                                    child: CartaoNeon(
+                                      brilho: brilho,
+                                      icone: item.$1,
+                                      titulo: item.$2,
+                                      subtitulo: item.$3,
+                                      aoTocar: () => abrir(item.$2, item.$1),
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                          Container(
+                            margin: const EdgeInsets.fromLTRB(16, 4, 16, 12),
+                            padding: const EdgeInsets.symmetric(vertical: 4),
+                            decoration: BoxDecoration(
+                              color: const Color(0xFF100919),
+                              borderRadius: BorderRadius.circular(30),
+                              border: Border.all(color: roxo.withOpacity(0.8)),
+                              boxShadow: [
+                                BoxShadow(
+                                  color: roxo.withOpacity(0.3),
+                                  blurRadius: 15,
+                                ),
+                              ],
+                            ),
+                            child: Row(
+                              mainAxisAlignment: MainAxisAlignment.spaceAround,
+                              children: [
+                                botaoMenu(
+                                  Icons.home,
+                                  'Início',
+                                  true,
+                                  () {},
+                                ),
+                                botaoMenu(
+                                  Icons.bar_chart,
+                                  'Desempenho',
+                                  false,
+                                  () => abrir('Desempenho', Icons.bar_chart),
+                                ),
+                                botaoMenu(
+                                  Icons.person,
+                                  'Perfil',
+                                  false,
+                                  () => abrir('Perfil', Icons.person),
+                                ),
                               ],
                             ),
                           ),
                         ],
                       ),
-                    ),
-                    const SizedBox(height: 28),
-                    const Text(
-                      'CONFIGURAÇÕES',
-                      style: TextStyle(
-                        color: Colors.grey,
-                        fontWeight: FontWeight.bold,
-                        letterSpacing: 1.2,
-                      ),
-                    ),
-                    const SizedBox(height: 12),
-                    ...itens.map((item) => Card(
-                      color: const Color(0xFF19151F),
-                      margin: const EdgeInsets.only(bottom: 10),
-                      child: ListTile(
-                        contentPadding: const EdgeInsets.all(12),
-                        leading: Icon(item.$1, color: pink, size: 30),
-                        title: Text(
-                          item.$2,
-                          style: const TextStyle(fontWeight: FontWeight.bold),
+                    ],
+                  ),
+                ),
+              );
+            }
+
+            Widget botaoMenu(
+              IconData icone,
+              String texto,
+              bool ativo,
+              VoidCallback aoTocar,
+            ) {
+              return InkWell(
+                onTap: aoTocar,
+                borderRadius: BorderRadius.circular(20),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 7,
+                  ),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(icone, color: ativo ? roxo : Colors.white60),
+                      const SizedBox(height: 3),
+                      Text(
+                        texto,
+                        style: TextStyle(
+                          fontSize: 12,
+                          color: ativo ? roxo : Colors.white60,
                         ),
-                        subtitle: Text(item.$3),
-                        trailing: const Icon(Icons.chevron_right, color: pink),
-                        onTap: () => mostrar(context, item.$2),
                       ),
-                    )),
-                    const SizedBox(height: 12),
-                    const Text(
-                      'Versão inicial • Pureza Sensi',
-                      textAlign: TextAlign.center,
-                      style: TextStyle(color: Colors.grey),
+                    ],
+                  ),
+                ),
+              );
+            }
+          }
+
+          class CartaoNeon extends StatelessWidget {
+            final Animation<double> brilho;
+            final IconData icone;
+            final String titulo;
+            final String subtitulo;
+            final VoidCallback aoTocar;
+
+            const CartaoNeon({
+              super.key,
+              required this.brilho,
+              required this.icone,
+              required this.titulo,
+              required this.subtitulo,
+              required this.aoTocar,
+            });
+
+            @override
+            Widget build(BuildContext context) {
+              return AnimatedBuilder(
+                animation: brilho,
+                builder: (context, child) {
+                  final intensidade = brilho.value;
+                  return Container(
+                    decoration: BoxDecoration(
+                      color: const Color(0xFF0D0814),
+                      borderRadius: BorderRadius.circular(24),
+                      border: Border.all(
+                        color: roxo.withOpacity(0.4 + intensidade * 0.5),
+                        width: 1.5,
+                      ),
+                      boxShadow: [
+                        BoxShadow(
+                          color: roxo.withOpacity(0.15 + intensidade * 0.3),
+                          blurRadius: 8 + intensidade * 12,
+                          spreadRadius: intensidade,
+                        ),
+                      ],
                     ),
-                  ],
+                    child: child,
+                  );
+                },
+                child: Material(
+                  color: Colors.transparent,
+                  child: InkWell(
+                    borderRadius: BorderRadius.circular(24),
+                    onTap: aoTocar,
+                    child: Padding(
+                      padding: const EdgeInsets.all(16),
+                      child: Row(
+                        children: [
+                          Container(
+                            width: 56,
+                            height: 56,
+                            decoration: BoxDecoration(
+                              shape: BoxShape.circle,
+                              color: roxo.withOpacity(0.12),
+                            ),
+                            child: Icon(icone, color: roxo, size: 30),
+                          ),
+                          const SizedBox(width: 16),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  titulo,
+                                  style: const TextStyle(
+                                    fontSize: 17,
+                                    fontWeight: FontWeight.bold,
+                                  ),
+                                ),
+                                const SizedBox(height: 4),
+                                Text(
+                                  subtitulo,
+                                  style: const TextStyle(
+                                    color: Color(0xFFB3A9C3),
+                                    fontSize: 13,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                          const Icon(Icons.chevron_right, color: roxo),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              );
+            }
+          }
+
+          class PaginaDetalhe extends StatelessWidget {
+            final String titulo;
+            final IconData icone;
+
+            const PaginaDetalhe({
+              super.key,
+              required this.titulo,
+              required this.icone,
+            });
+
+            @override
+            Widget build(BuildContext context) {
+              return Scaffold(
+                appBar: AppBar(
+                  backgroundColor: fundo,
+                  title: Text(titulo),
+                ),
+                body: Center(
+                  child: Padding(
+                    padding: const EdgeInsets.all(24),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(icone, color: roxo, size: 76),
+                        const SizedBox(height: 24),
+                        Text(
+                          titulo,
+                          textAlign: TextAlign.center,
+                          style: const TextStyle(
+                            fontSize: 26,
+                            fontWeight: FontWeight.bold,
+                          ),
+                        ),
+                        const SizedBox(height: 12),
+                        const Text(
+                          'Em breve',
+                          style: TextStyle(
+                            color: roxo,
+                            fontSize: 20,
+                            fontWeight: FontWeight.bold,
+                          ),
+                        ),
+                        const SizedBox(height: 8),
+                        const Text(
+                          'Esta área ainda não tem conteúdo.',
+                          textAlign: TextAlign.center,
+                          style: TextStyle(color: Colors.white60),
+                        ),
+                      ],
+                    ),
+                  ),
                 ),
               );
             }
