@@ -1,5 +1,4 @@
 name: Gerar APK Pureza Sensi
-
 on:
   workflow_dispatch:
   push:
@@ -7,66 +6,90 @@ on:
     paths:
       - '.github/workflows/apk.yml'
       - 'logo.png'
-
 jobs:
   build:
     runs-on: ubuntu-latest
-
     steps:
       - name: Baixar arquivos
         uses: actions/checkout@v4
-
       - name: Instalar Java
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
-
       - name: Instalar Flutter
         uses: subosito/flutter-action@v2
         with:
           channel: stable
           cache: true
-
       - name: Criar aplicativo
         run: |
           flutter create --platforms=android --org com.purezasensi pureza_app
-          mkdir -p pureza_app/assets
+          mkdir -p pureza_app/assets/fonts
           cp logo.png pureza_app/assets/logo.png
-
+          for f in Regular Medium SemiBold Bold ExtraBold Black; do curl -fL -o pureza_app/assets/fonts/Poppins-$f.ttf "https://raw.githubusercontent.com/google/fonts/main/ofl/poppins/static/Poppins-$f.ttf" || echo "Fonte $f nao baixou"; done
+          ls -lh pureza_app/assets/fonts || true
+          pip install -q pillow || true
           python3 - <<'PY'
           from pathlib import Path
-
           app = Path("pureza_app")
           pubspec = app / "pubspec.yaml"
           texto = pubspec.read_text()
-          trecho = "\nflutter:\n"
-          if trecho not in texto:
-              raise SystemExit("Não foi possível localizar a seção flutter.")
-          texto = texto.replace(
-              trecho,
-              "\nflutter:\n  assets:\n    - assets/logo.png\n",
-              1,
-          )
+          lines = texto.splitlines()
+          out = []
+          for line in lines:
+              out.append(line)
+              if "cupertino_icons:" in line and "video_player:" not in texto:
+                  out.append("  video_player: ^2.9.2")
+                  out.append("  file_picker: ^8.1.2")
+                  out.append("  http: ^1.2.2")
+          texto = "\n".join(out) + "\n"
+          fonts_dir = app / "assets/fonts"
+          font_files = []
+          for name, weight in [("Poppins-Regular.ttf", 400), ("Poppins-Medium.ttf", 500), ("Poppins-SemiBold.ttf", 600), ("Poppins-Bold.ttf", 700), ("Poppins-ExtraBold.ttf", 800), ("Poppins-Black.ttf", 900)]:
+              if (fonts_dir / name).exists():
+                  font_files.append((name, weight))
+          flutter_section = "\nflutter:\n  uses-material-design: true\n  assets:\n    - assets/logo.png\n"
+          if font_files:
+              flutter_section += "  fonts:\n    - family: Poppins\n      fonts:\n"
+              for name, weight in font_files:
+                  flutter_section += f"        - asset: assets/fonts/{name}\n          weight: {weight}\n"
+          if "\nflutter:\n" in texto:
+              idx = texto.index("\nflutter:\n")
+              texto = texto[:idx] + flutter_section
+          else:
+              texto += flutter_section
           pubspec.write_text(texto)
-
+          print(pubspec.read_text())
           manifest = app / "android/app/src/main/AndroidManifest.xml"
           m = manifest.read_text()
           m = m.replace('android:label="pureza_app"', 'android:label="Pureza Sensi"')
-          m = m.replace(
-              "<application",
-              '<uses-permission android:name="android.permission.INTERNET"/>\n'
-              '    <uses-permission android:name="android.permission.KILL_BACKGROUND_PROCESSES"/>\n'
-              '    <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES"/>\n'
-              '    <application',
-              1,
-          )
+          if "INTERNET" not in m:
+              m = m.replace("<application", '<uses-permission android:name="android.permission.INTERNET"/>\n    <uses-permission android:name="android.permission.KILL_BACKGROUND_PROCESSES"/>\n    <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES"/>\n    <uses-permission android:name="android.permission.READ_MEDIA_VIDEO"/>\n    <application', 1)
           manifest.write_text(m)
+          try:
+              from PIL import Image
+              logo_path = Path("logo.png")
+              if logo_path.exists():
+                  logo = Image.open(logo_path).convert("RGBA")
+                  w, h = logo.size
+                  size = max(w, h)
+                  canvas = Image.new("RGBA", (size, size), (9, 9, 13, 255))
+                  canvas.paste(logo, ((size - w) // 2, (size - h) // 2), logo)
+                  sizes = {"mdpi": 48, "hdpi": 72, "xhdpi": 96, "xxhdpi": 144, "xxxhdpi": 192}
+                  for density, sz in sizes.items():
+                      resized = canvas.resize((sz, sz), Image.LANCZOS)
+                      p1 = app / f"android/app/src/main/res/mipmap-{density}/ic_launcher.png"
+                      p2 = app / f"android/app/src/main/res/mipmap-{density}/ic_launcher_round.png"
+                      p1.parent.mkdir(parents=True, exist_ok=True)
+                      resized.save(p1)
+                      resized.save(p2)
+                  print("Icones gerados da logo.png")
+          except Exception as e:
+              print(f"Nao foi possivel gerar icone: {e}")
           PY
-
           cat > pureza_app/android/app/src/main/kotlin/com/purezasensi/pureza_app/MainActivity.kt <<'KOTLIN'
           package com.purezasensi.pureza_app
-
           import android.app.ActivityManager
           import android.content.ComponentName
           import android.content.Context
@@ -83,92 +106,54 @@ jobs:
           import io.flutter.embedding.engine.FlutterEngine
           import io.flutter.plugin.common.MethodChannel
           import java.io.File
-
           class MainActivity : FlutterActivity() {
-              private val prefs by lazy {
-                  getSharedPreferences("pureza_dados", Context.MODE_PRIVATE)
-              }
-
+              private val prefs by lazy { getSharedPreferences("pureza_dados", Context.MODE_PRIVATE) }
               private fun ramDisponivel(): Long {
                   val am = getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
                   val mi = ActivityManager.MemoryInfo()
                   am.getMemoryInfo(mi)
                   return mi.availMem
               }
-
               private fun tamanhoPasta(pasta: File?): Long {
                   if (pasta == null || !pasta.exists()) return 0L
-                  return pasta.walkTopDown().filter { it.isFile }.map { it.length() }.sum()
+                  return try { pasta.walkTopDown().filter { it.isFile }.map { it.length() }.sum() } catch (e: Exception) { 0L }
               }
-
               private fun limparPasta(pasta: File?) {
-                  pasta?.listFiles()?.forEach { it.deleteRecursively() }
+                  try { pasta?.listFiles()?.forEach { try { it.deleteRecursively() } catch (e: Exception) {} } } catch (e: Exception) {}
               }
-
               private fun executarBoost(): Map<String, Any> {
                   val antes = ramDisponivel()
-                  var fechou = false
-
-                  if (Build.VERSION.SDK_INT < 34) {
+                  var mortos = 0
+                  try {
                       val am = getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
                       for (app in packageManager.getInstalledApplications(0)) {
                           val sistema = (app.flags and ApplicationInfo.FLAG_SYSTEM) != 0
                           if (!sistema && app.packageName != packageName) {
-                              try {
-                                  am.killBackgroundProcesses(app.packageName)
-                                  fechou = true
-                              } catch (e: Exception) {
-                              }
+                              try { am.killBackgroundProcesses(app.packageName); mortos++ } catch (e: Exception) {}
                           }
                       }
-                  }
-
-                  val cache = tamanhoPasta(cacheDir) + tamanhoPasta(externalCacheDir)
-                  limparPasta(cacheDir)
-                  limparPasta(externalCacheDir)
+                  } catch (e: Exception) {}
+                  var cache: Long = 0
+                  val pastas = listOf(cacheDir, externalCacheDir, codeCacheDir)
+                  for (p in pastas) { cache += tamanhoPasta(p); limparPasta(p) }
+                  try { externalFilesDir?.let { val c = File(it, "cache"); cache += tamanhoPasta(c); limparPasta(c) } } catch (e: Exception) {}
                   System.gc()
-                  Thread.sleep(1200)
-
+                  Thread.sleep(1500)
                   val depois = ramDisponivel()
-                  return mapOf(
-                      "ramFreed" to maxOf(0L, depois - antes),
-                      "cacheFreed" to cache,
-                      "killed" to fechou
-                  )
+                  return mapOf("ramFreed" to maxOf(0L, depois - antes), "cacheFreed" to cache, "killedCount" to mortos, "ramBefore" to antes, "ramAfter" to depois)
               }
-
               private fun abrirAssistencia(): Boolean {
                   val tentativas = mutableListOf<Intent>()
-                  packageManager.getLaunchIntentForPackage("com.samsung.android.lool")
-                      ?.let { tentativas.add(it) }
-                  tentativas.add(
-                      Intent().setComponent(
-                          ComponentName(
-                              "com.samsung.android.lool",
-                              "com.samsung.android.sm.ui.dashboard.SmartManagerDashBoardActivity"
-                          )
-                      )
-                  )
+                  packageManager.getLaunchIntentForPackage("com.samsung.android.lool")?.let { tentativas.add(it) }
+                  tentativas.add(Intent().setComponent(ComponentName("com.samsung.android.lool", "com.samsung.android.sm.ui.dashboard.SmartManagerDashBoardActivity")))
                   tentativas.add(Intent(Settings.ACTION_INTERNAL_STORAGE_SETTINGS))
                   tentativas.add(Intent(Settings.ACTION_SETTINGS))
-
-                  for (intent in tentativas) {
-                      try {
-                          startActivity(intent)
-                          return true
-                      } catch (e: Exception) {
-                      }
-                  }
+                  for (intent in tentativas) { try { startActivity(intent); return true } catch (e: Exception) {} }
                   return false
               }
-
               override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
                   super.configureFlutterEngine(flutterEngine)
-
-                  MethodChannel(
-                      flutterEngine.dartExecutor.binaryMessenger,
-                      "pureza/device"
-                  ).setMethodCallHandler { call, result ->
+                  MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "pureza/device").setMethodCallHandler { call, result ->
                       try {
                           when (call.method) {
                               "info" -> {
@@ -176,93 +161,47 @@ jobs:
                                   val memory = ActivityManager.MemoryInfo()
                                   am.getMemoryInfo(memory)
                                   val storage = StatFs(Environment.getDataDirectory().path)
-
-                                  val battery = registerReceiver(
-                                      null,
-                                      IntentFilter(Intent.ACTION_BATTERY_CHANGED)
-                                  )
+                                  val battery = registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
                                   val level = battery?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: -1
                                   val scale = battery?.getIntExtra(BatteryManager.EXTRA_SCALE, -1) ?: -1
-                                  val batteryPct = if (level >= 0 && scale > 0) {
-                                      (level * 100) / scale
-                                  } else {
-                                      100
-                                  }
+                                  val batteryPct = if (level >= 0 && scale > 0) (level * 100) / scale else 100
                                   val temp = battery?.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, -1) ?: -1
                                   val status = battery?.getIntExtra(BatteryManager.EXTRA_STATUS, -1) ?: -1
-                                  val charging = status == BatteryManager.BATTERY_STATUS_CHARGING ||
-                                      status == BatteryManager.BATTERY_STATUS_FULL
-
-                                  result.success(
-                                      mapOf(
-                                          "batteryLevel" to batteryPct,
-                                          "batteryTemp" to if (temp >= 0) temp / 10.0 else null,
-                                          "charging" to charging,
-                                          "ramTotal" to memory.totalMem,
-                                          "ramUsed" to (memory.totalMem - memory.availMem),
-                                          "storageTotal" to storage.totalBytes,
-                                          "storageUsed" to (storage.totalBytes - storage.availableBytes)
-                                      )
-                                  )
+                                  val charging = status == BatteryManager.BATTERY_STATUS_CHARGING || status == BatteryManager.BATTERY_STATUS_FULL
+                                  result.success(mapOf("batteryLevel" to batteryPct, "batteryTemp" to if (temp >= 0) temp / 10.0 else null, "charging" to charging, "ramTotal" to memory.totalMem, "ramUsed" to (memory.totalMem - memory.availMem), "storageTotal" to storage.totalBytes, "storageUsed" to (storage.totalBytes - storage.availableBytes)))
                               }
-
                               "boost" -> {
                                   Thread {
-                                      val r = try {
-                                          executarBoost()
-                                      } catch (e: Exception) {
-                                          null
-                                      }
-                                      runOnUiThread {
-                                          if (r != null) {
-                                              result.success(r)
-                                          } else {
-                                              result.error("BOOST", "Falha ao otimizar", null)
-                                          }
-                                      }
+                                      val r = try { executarBoost() } catch (e: Exception) { null }
+                                      runOnUiThread { if (r != null) result.success(r) else result.error("BOOST", "Falha ao otimizar", null) }
                                   }.start()
                               }
-
-                              "deviceCare" -> {
-                                  result.success(abrirAssistencia())
-                              }
-
+                              "deviceCare" -> result.success(abrirAssistencia())
                               "openUrl" -> {
                                   val url = call.argument<String>("url") ?: ""
                                   if (url.isNotBlank()) {
-                                      val uri = Uri.parse(
-                                          if (url.startsWith("http://") || url.startsWith("https://")) url
-                                          else "https://$url"
-                                      )
+                                      val uri = Uri.parse(if (url.startsWith("http://") || url.startsWith("https://")) url else "https://$url")
                                       startActivity(Intent(Intent.ACTION_VIEW, uri))
                                       result.success(true)
-                                  } else {
-                                      result.success(false)
-                                  }
+                                  } else result.success(false)
                               }
-
                               "saveString" -> {
                                   val key = call.argument<String>("key") ?: ""
                                   val value = call.argument<String>("value") ?: ""
                                   prefs.edit().putString(key, value).apply()
                                   result.success(true)
                               }
-
                               "loadString" -> {
                                   val key = call.argument<String>("key") ?: ""
                                   result.success(prefs.getString(key, null))
                               }
-
                               else -> result.notImplemented()
                           }
-                      } catch (e: Exception) {
-                          result.error("ERROR", e.message, null)
-                      }
+                      } catch (e: Exception) { result.error("ERROR", e.message, null) }
                   }
               }
           }
           KOTLIN
-
           cat > pureza_app/lib/main.dart <<'DART'
           import 'dart:async';
           import 'dart:convert';
@@ -270,23 +209,50 @@ jobs:
           import 'dart:math' as math;
           import 'package:flutter/material.dart';
           import 'package:flutter/services.dart';
-
+          import 'package:http/http.dart' as http;
+          import 'package:file_picker/file_picker.dart';
+          import 'package:video_player/video_player.dart';
           const deviceChannel = MethodChannel('pureza/device');
-
+          const String adminPin = '1234';
+          const String githubToken = 'COLE_SEU_TOKEN_AQUI';
+          const String githubRepo = 'mvthebest007-crypto/pureza-sensi';
+          const String remoteConteudosUrl = 'https://raw.githubusercontent.com/mvthebest007-crypto/pureza-sensi/main/conteudos.json';
+          bool adminUnlocked = false;
+          Future<bool> mostrarUnlockAdmin(BuildContext context) async {
+            final ctrl = TextEditingController();
+            final result = await showDialog<bool>(
+              context: context,
+              builder: (ctx) => AlertDialog(
+                backgroundColor: appTheme.cardColor,
+                title: const Text('Area do Dono'),
+                content: TextField(controller: ctrl, obscureText: true, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: 'Digite a senha do dono', border: OutlineInputBorder())),
+                actions: [
+                  TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancelar')),
+                  FilledButton(style: FilledButton.styleFrom(backgroundColor: appTheme.purple), onPressed: () => Navigator.pop(ctx, ctrl.text.trim() == adminPin), child: const Text('Entrar')),
+                ],
+              ),
+            );
+            if (result == true) {
+              adminUnlocked = true;
+              if (context.mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Modo Dono ativado! Agora voce pode adicionar videos.')));
+              return true;
+            } else {
+              if (context.mounted && result == false) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Senha incorreta.')));
+              return false;
+            }
+          }
           class AppThemeController extends ChangeNotifier {
             int bgIndex = 0;
             int accentIndex = 0;
             bool topGlow = true;
             double borderSpeed = 5.0;
-
             static const bgOptions = <(String, Color, Color)>[
               ('Grafite Original', Color(0xFF09090D), Color(0xFF12121A)),
               ('Preto OLED Puro', Color(0xFF000000), Color(0xFF0B0B10)),
-              ('Roxo Galáxia', Color(0xFF0E0616), Color(0xFF190D26)),
+              ('Roxo Galaxia', Color(0xFF0E0616), Color(0xFF190D26)),
               ('Azul Noturno', Color(0xFF060B14), Color(0xFF0E1626)),
               ('Vermelho Gamer', Color(0xFF120609), Color(0xFF1E0D12)),
             ];
-
             static const accentOptions = <(String, Color, Color)>[
               ('Roxo & Magenta', Color(0xFFB829EA), Color(0xFFD946EF)),
               ('Azul Ciano Neon', Color(0xFF0088FF), Color(0xFF00E5FF)),
@@ -294,79 +260,46 @@ jobs:
               ('Verde Matrix', Color(0xFF059669), Color(0xFF10B981)),
               ('Ouro VIP', Color(0xFFD97706), Color(0xFFFBBF24)),
             ];
-
             Color get background => bgOptions[bgIndex].$2;
             Color get cardColor => bgOptions[bgIndex].$3;
             Color get purple => accentOptions[accentIndex].$2;
             Color get magenta => accentOptions[accentIndex].$3;
             Color get borderColor => const Color(0xFF232332);
             Color get muted => const Color(0xFFA8A8B6);
-
             Future<void> load() async {
               try {
-                final raw = await deviceChannel.invokeMethod<String>(
-                  'loadString',
-                  {'key': 'theme_config'},
-                );
+                final raw = await deviceChannel.invokeMethod<String>('loadString', {'key': 'theme_config'});
                 if (raw != null && raw.isNotEmpty) {
                   final map = jsonDecode(raw) as Map<String, dynamic>;
                   bgIndex = (map['bg'] as int? ?? 0).clamp(0, bgOptions.length - 1);
-                  accentIndex =
-                      (map['accent'] as int? ?? 0).clamp(0, accentOptions.length - 1);
+                  accentIndex = (map['accent'] as int? ?? 0).clamp(0, accentOptions.length - 1);
                   topGlow = map['glow'] as bool? ?? true;
                   borderSpeed = (map['speed'] as num? ?? 5.0).toDouble();
                   notifyListeners();
                 }
               } catch (_) {}
             }
-
-            Future<void> update({
-              int? bg,
-              int? accent,
-              bool? glow,
-              double? speed,
-            }) async {
+            Future<void> update({int? bg, int? accent, bool? glow, double? speed}) async {
               if (bg != null) bgIndex = bg;
               if (accent != null) accentIndex = accent;
               if (glow != null) topGlow = glow;
               if (speed != null) borderSpeed = speed;
               notifyListeners();
               try {
-                await deviceChannel.invokeMethod('saveString', {
-                  'key': 'theme_config',
-                  'value': jsonEncode({
-                    'bg': bgIndex,
-                    'accent': accentIndex,
-                    'glow': topGlow,
-                    'speed': borderSpeed,
-                  }),
-                });
+                await deviceChannel.invokeMethod('saveString', {'key': 'theme_config', 'value': jsonEncode({'bg': bgIndex, 'accent': accentIndex, 'glow': topGlow, 'speed': borderSpeed})});
               } catch (_) {}
             }
           }
-
           final appTheme = AppThemeController();
-
           Future<void> main() async {
             WidgetsFlutterBinding.ensureInitialized();
-            await SystemChrome.setPreferredOrientations([
-              DeviceOrientation.portraitUp,
-            ]);
+            await SystemChrome.setPreferredOrientations([DeviceOrientation.portraitUp]);
             await appTheme.load();
-            SystemChrome.setSystemUIOverlayStyle(
-              const SystemUiOverlayStyle(
-                statusBarColor: Colors.transparent,
-                statusBarIconBrightness: Brightness.light,
-                systemNavigationBarColor: Color(0xFF09090D),
-                systemNavigationBarIconBrightness: Brightness.light,
-              ),
-            );
+            SystemChrome.setSystemUIOverlayStyle(const SystemUiOverlayStyle(statusBarColor: Colors.transparent, statusBarIconBrightness: Brightness.light, systemNavigationBarColor: Color(0xFF09090D), systemNavigationBarIconBrightness: Brightness.light));
             runApp(const PurezaApp());
           }
-
           class PurezaApp extends StatelessWidget {
             const PurezaApp({super.key});
-
             @override
             Widget build(BuildContext context) {
               return AnimatedBuilder(
@@ -375,31 +308,20 @@ jobs:
                   return MaterialApp(
                     debugShowCheckedModeBanner: false,
                     title: 'Pureza Sensi',
-                    theme: ThemeData(
-                      brightness: Brightness.dark,
-                      scaffoldBackgroundColor: appTheme.background,
-                      colorScheme: ColorScheme.fromSeed(
-                        seedColor: appTheme.purple,
-                        brightness: Brightness.dark,
-                      ),
-                      fontFamily: 'Roboto',
-                      useMaterial3: true,
-                    ),
-                    home: const HomePage(),
+                    theme: ThemeData(brightness: Brightness.dark, scaffoldBackgroundColor: appTheme.background, colorScheme: ColorScheme.fromSeed(seedColor: appTheme.purple, brightness: Brightness.dark), fontFamily: 'Poppins', useMaterial3: true),
+                    home: HomePage(),
                   );
                 },
               );
             }
           }
-
           class MenuItem {
             final IconData icon;
             final String title;
             const MenuItem(this.icon, this.title);
           }
-
           const menuItems = <MenuItem>[
-            MenuItem(Icons.dashboard_outlined, 'Visão geral'),
+            MenuItem(Icons.dashboard_outlined, 'Visao geral'),
             MenuItem(Icons.window_outlined, 'Windows'),
             MenuItem(Icons.local_fire_department_outlined, 'Free Fire'),
             MenuItem(Icons.desktop_windows_outlined, 'Emulador'),
@@ -410,1895 +332,643 @@ jobs:
             MenuItem(Icons.cleaning_services_outlined, 'Limpeza'),
             MenuItem(Icons.settings_outlined, 'Personalizar'),
           ];
-
           class Optimization {
             final IconData icon;
             final String title;
             final String description;
             const Optimization(this.icon, this.title, this.description);
           }
-
           const optimizations = <Optimization>[
-            Optimization(
-              Icons.window_outlined,
-              'Windows',
-              'Sistema, gráficos e inicialização.',
-            ),
-            Optimization(
-              Icons.local_fire_department_outlined,
-              'Free Fire',
-              'Entrada, mouse e sensibilidade.',
-            ),
-            Optimization(
-              Icons.desktop_windows_outlined,
-              'Emulador',
-              'MSI Connect e MSI Clean.',
-            ),
-            Optimization(
-              Icons.bolt,
-              'Energia',
-              'Planos e restauração.',
-            ),
-            Optimization(
-              Icons.keyboard_outlined,
-              'Teclado e mouse',
-              'Ajustes de ponteiro, clique e repetição.',
-            ),
-            Optimization(
-              Icons.tune,
-              'Pure Optimizer',
-              'Ajustes de registro, serviços e desempenho.',
-            ),
+            Optimization(Icons.window_outlined, 'Windows', 'Sistema, graficos e inicializacao.'),
+            Optimization(Icons.local_fire_department_outlined, 'Free Fire', 'Entrada, mouse e sensibilidade.'),
+            Optimization(Icons.desktop_windows_outlined, 'Emulador', 'MSI Connect e MSI Clean.'),
+            Optimization(Icons.bolt, 'Energia', 'Planos e restauracao.'),
+            Optimization(Icons.keyboard_outlined, 'Teclado e mouse', 'Ajustes de ponteiro, clique e repeticao.'),
+            Optimization(Icons.tune, 'Pure Optimizer', 'Ajustes de registro, servicos e desempenho.'),
           ];
-
           void openSmoothPage(BuildContext context, Widget page) {
-            Navigator.of(context).push(
-              PageRouteBuilder<void>(
-                transitionDuration: const Duration(milliseconds: 350),
-                reverseTransitionDuration: const Duration(milliseconds: 250),
-                pageBuilder: (_, __, ___) => page,
-                transitionsBuilder: (_, animation, __, child) {
-                  final curved = CurvedAnimation(
-                    parent: animation,
-                    curve: Curves.easeOutCubic,
-                  );
-                  return FadeTransition(
-                    opacity: curved,
-                    child: SlideTransition(
-                      position: Tween<Offset>(
-                        begin: const Offset(0.08, 0),
-                        end: Offset.zero,
-                      ).animate(curved),
-                      child: child,
-                    ),
-                  );
-                },
-              ),
-            );
+            Navigator.of(context).push(PageRouteBuilder<void>(transitionDuration: const Duration(milliseconds: 350), reverseTransitionDuration: const Duration(milliseconds: 250), pageBuilder: (_, __, ___) => page, transitionsBuilder: (_, animation, __, child) {
+              final curved = CurvedAnimation(parent: animation, curve: Curves.easeOutCubic);
+              return FadeTransition(opacity: curved, child: SlideTransition(position: Tween<Offset>(begin: const Offset(0.08, 0), end: Offset.zero).animate(curved), child: child));
+            }));
           }
-
           class HomePage extends StatefulWidget {
             const HomePage({super.key});
-
             @override
             State<HomePage> createState() => _HomePageState();
           }
-
-          class _HomePageState extends State<HomePage>
-              with TickerProviderStateMixin {
+          class _HomePageState extends State<HomePage> with TickerProviderStateMixin {
             final scaffoldKey = GlobalKey<ScaffoldState>();
             late final AnimationController borderAnimation;
             late final AnimationController gearAnimation;
             Timer? monitorTimer;
-
             int batteryLevel = 85;
             double? batteryTemp = 34.0;
             bool isCharging = false;
-
             double ramPercent = 0.72;
             String ramDetail = 'Carregando...';
-
             double storagePercent = 0.65;
             String storageDetail = 'Carregando...';
-
             String? loggedName;
             String? loggedEmail;
-
             @override
             void initState() {
               super.initState();
-              borderAnimation = AnimationController(
-                vsync: this,
-                duration: Duration(milliseconds: (appTheme.borderSpeed * 1000).round()),
-              )..repeat();
-
+              borderAnimation = AnimationController(vsync: this, duration: Duration(milliseconds: (appTheme.borderSpeed * 1000).round()))..repeat();
               appTheme.addListener(_onThemeChanged);
-
-              gearAnimation = AnimationController(
-                vsync: this,
-                duration: const Duration(milliseconds: 450),
-              );
-
+              gearAnimation = AnimationController(vsync: this, duration: const Duration(milliseconds: 450));
               fetchDeviceStatus();
               loadAccountSession();
-              monitorTimer = Timer.periodic(
-                const Duration(seconds: 3),
-                (_) => fetchDeviceStatus(),
-              );
+              monitorTimer = Timer.periodic(const Duration(seconds: 3), (_) => fetchDeviceStatus());
             }
-
             void _onThemeChanged() {
               final ms = (appTheme.borderSpeed * 1000).round();
-              if (borderAnimation.duration?.inMilliseconds != ms) {
-                borderAnimation.duration = Duration(milliseconds: ms);
-                borderAnimation.repeat();
-              }
+              if (borderAnimation.duration?.inMilliseconds != ms) { borderAnimation.duration = Duration(milliseconds: ms); borderAnimation.repeat(); }
               if (mounted) setState(() {});
             }
-
             @override
-            void dispose() {
-              appTheme.removeListener(_onThemeChanged);
-              monitorTimer?.cancel();
-              borderAnimation.dispose();
-              gearAnimation.dispose();
-              super.dispose();
-            }
-
+            void dispose() { appTheme.removeListener(_onThemeChanged); monitorTimer?.cancel(); borderAnimation.dispose(); gearAnimation.dispose(); super.dispose(); }
             Future<void> loadAccountSession() async {
               try {
-                final raw = await deviceChannel.invokeMethod<String>(
-                  'loadString',
-                  {'key': 'user_account'},
-                );
+                final raw = await deviceChannel.invokeMethod<String>('loadString', {'key': 'user_account'});
                 if (raw != null && raw.isNotEmpty) {
                   final data = jsonDecode(raw) as Map<String, dynamic>;
-                  if (data['logged'] == true && mounted) {
-                    setState(() {
-                      loggedName = data['name'] as String?;
-                      loggedEmail = data['email'] as String?;
-                    });
-                  }
+                  if (data['logged'] == true && mounted) setState(() { loggedName = data['name'] as String?; loggedEmail = data['email'] as String?; });
                 }
               } catch (_) {}
             }
-
             Future<void> fetchDeviceStatus() async {
               try {
-                final info = await deviceChannel
-                    .invokeMapMethod<String, dynamic>('info');
+                final info = await deviceChannel.invokeMapMethod<String, dynamic>('info');
                 if (info == null || !mounted) return;
-
                 final bLevel = (info['batteryLevel'] as num?)?.toInt() ?? 100;
                 final bTemp = (info['batteryTemp'] as num?)?.toDouble();
                 final charging = info['charging'] == true;
-
                 final rTotal = (info['ramTotal'] as num?)?.toDouble() ?? 0;
                 final rUsed = (info['ramUsed'] as num?)?.toDouble() ?? 0;
-
                 final sTotal = (info['storageTotal'] as num?)?.toDouble() ?? 0;
                 final sUsed = (info['storageUsed'] as num?)?.toDouble() ?? 0;
-
                 setState(() {
                   batteryLevel = bLevel.clamp(0, 100);
                   batteryTemp = bTemp;
                   isCharging = charging;
-
-                  if (rTotal > 0) {
-                    ramPercent = (rUsed / rTotal).clamp(0.0, 1.0);
-                    final usedGb = (rUsed / 1073741824).toStringAsFixed(1);
-                    final totalGb = (rTotal / 1073741824).toStringAsFixed(1);
-                    ramDetail = '$usedGb / $totalGb GB';
-                  }
-
-                  if (sTotal > 0) {
-                    storagePercent = (sUsed / sTotal).clamp(0.0, 1.0);
-                    final freeGb = ((sTotal - sUsed) / 1073741824).toStringAsFixed(1);
-                    storageDetail = '$freeGb GB livres';
-                  }
+                  if (rTotal > 0) { ramPercent = (rUsed / rTotal).clamp(0.0, 1.0); ramDetail = '${(rUsed / 1073741824).toStringAsFixed(1)} / ${(rTotal / 1073741824).toStringAsFixed(1)} GB'; }
+                  if (sTotal > 0) { storagePercent = (sUsed / sTotal).clamp(0.0, 1.0); storageDetail = '${((sTotal - sUsed) / 1073741824).toStringAsFixed(1)} GB livres'; }
                 });
               } catch (_) {}
             }
-
-            Future<void> openSettings() async {
-              await gearAnimation.forward(from: 0);
-              if (!mounted) return;
-              openSmoothPage(context, const PersonalizarPage());
-            }
-
+            Future<void> openSettings() async { await gearAnimation.forward(from: 0); if (!mounted) return; openSmoothPage(context, const PersonalizarPage()); }
             void openSection(String title) {
-              if (title == 'Limpeza') {
-                runPureBoost();
-                return;
-              }
-              if (title == 'Personalizar') {
-                openSmoothPage(context, const PersonalizarPage());
-                return;
-              }
+              if (title == 'Limpeza') { runPureBoost(); return; }
+              if (title == 'Personalizar') { openSmoothPage(context, const PersonalizarPage()); return; }
               openSmoothPage(context, CategoryMediaPage(categoryTitle: title));
             }
-
-            void openMenuItem(String title) {
-              Navigator.of(context).pop();
-              if (title == 'Visão geral') return;
-              openSection(title);
-            }
-
-            Future<void> openAccountPage() async {
-              await Navigator.of(context).push(
-                MaterialPageRoute<void>(
-                  builder: (_) => const AccountPage(),
-                ),
-              );
-              loadAccountSession();
-            }
-
-            Future<void> runPureBoost() async {
-              await showDialog<void>(
-                context: context,
-                barrierDismissible: false,
-                builder: (_) => const PureBoostDialog(),
-              );
-              fetchDeviceStatus();
-            }
-
-            @override
-            Widget build(BuildContext context) {
-              return Scaffold(
-                key: scaffoldKey,
-                backgroundColor: appTheme.background,
-                drawer: buildDrawer(),
-                body: Stack(
-                  children: [
-                    if (appTheme.topGlow)
-                      Positioned(
-                        top: 0,
-                        left: 0,
-                        right: 0,
-                        child: IgnorePointer(
-                          child: Container(
-                            height: 150,
-                            decoration: BoxDecoration(
-                              gradient: LinearGradient(
-                                begin: Alignment.topCenter,
-                                end: Alignment.bottomCenter,
-                                colors: [
-                                  appTheme.purple.withOpacity(0.19),
-                                  appTheme.background.withOpacity(0),
-                                ],
-                              ),
-                            ),
-                          ),
-                        ),
-                      ),
-                    SafeArea(
-                      child: Column(
-                        children: [
-                          buildHeader(),
-                          Expanded(
-                            child: LayoutBuilder(
-                              builder: (context, constraints) {
-                                final horizontalPadding =
-                                    constraints.maxWidth < 350 ? 14.0 : 20.0;
-                                return ListView(
-                                  padding: EdgeInsets.fromLTRB(
-                                    horizontalPadding,
-                                    18,
-                                    horizontalPadding,
-                                    28,
-                                  ),
-                                  children: [
-                                    Text(
-                                      'VISÃO GERAL',
-                                      style: TextStyle(
-                                        color: appTheme.muted,
-                                        fontSize: 11,
-                                        fontWeight: FontWeight.w700,
-                                        letterSpacing: 1.2,
-                                      ),
-                                    ),
-                                    const SizedBox(height: 7),
-                                    const Text(
-                                      'Visão geral',
-                                      style: TextStyle(
-                                        color: Colors.white,
-                                        fontSize: 29,
-                                        fontWeight: FontWeight.w800,
-                                      ),
-                                    ),
-                                    const SizedBox(height: 20),
-                                    buildMonitoring(),
-                                    const SizedBox(height: 18),
-                                    buildBoost(),
-                                    const SizedBox(height: 27),
-                                    Text(
-                                      'OTIMIZAÇÕES',
-                                      style: TextStyle(
-                                        color: appTheme.muted,
-                                        fontSize: 12,
-                                        fontWeight: FontWeight.w800,
-                                        letterSpacing: 1.2,
-                                      ),
-                                    ),
-                                    const SizedBox(height: 13),
-                                    ...optimizations.map(
-                                      (item) => Padding(
-                                        padding: const EdgeInsets.only(bottom: 12),
-                                        child: OptimizationCard(
-                                          item: item,
-                                          animation: borderAnimation,
-                                          onTap: () => openSection(item.title),
-                                        ),
-                                      ),
-                                    ),
-                                  ],
-                                );
-                              },
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ],
-                ),
-              );
-            }
-
-            Widget buildHeader() {
-              return Padding(
-                padding: const EdgeInsets.fromLTRB(12, 5, 12, 0),
-                child: Row(
-                  children: [
-                    IconButton(
-                      onPressed: () => scaffoldKey.currentState?.openDrawer(),
-                      icon: const Icon(
-                        Icons.menu,
-                        color: Colors.white,
-                        size: 25,
-                      ),
-                      tooltip: 'Abrir menu',
-                    ),
-                    Expanded(
-                      child: Image.asset(
-                        'assets/logo.png',
-                        height: 68,
-                        fit: BoxFit.contain,
-                      ),
-                    ),
-                    IconButton(
-                      onPressed: openSettings,
-                      tooltip: 'Personalizar',
-                      icon: AnimatedBuilder(
-                        animation: gearAnimation,
-                        builder: (context, child) {
-                          return Transform.rotate(
-                            angle: gearAnimation.value * 2 * math.pi,
-                            child: child,
-                          );
-                        },
-                        child: const Icon(
-                          Icons.settings_outlined,
-                          color: Colors.white,
-                          size: 23,
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-              );
-            }
-
-            Widget buildDrawer() {
-              return Drawer(
-                backgroundColor: const Color(0xFF0D0D14),
-                child: SafeArea(
-                  child: Column(
-                    children: [
-                      Padding(
-                        padding: const EdgeInsets.fromLTRB(18, 12, 18, 8),
-                        child: Image.asset(
-                          'assets/logo.png',
-                          height: 85,
-                          fit: BoxFit.contain,
-                        ),
-                      ),
-                      Divider(color: appTheme.borderColor, height: 1),
-                      Expanded(
-                        child: ListView(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 12,
-                            vertical: 8,
-                          ),
-                          children: [
-                            ...menuItems.map((item) {
-                              final selected = item.title == 'Visão geral';
-                              return Padding(
-                                padding: const EdgeInsets.only(bottom: 3),
-                                child: ListTile(
-                                  dense: true,
-                                  selected: selected,
-                                  selectedTileColor:
-                                      appTheme.purple.withOpacity(0.14),
-                                  shape: RoundedRectangleBorder(
-                                    borderRadius: BorderRadius.circular(10),
-                                  ),
-                                  leading: Icon(
-                                    item.icon,
-                                    color: selected
-                                        ? appTheme.magenta
-                                        : appTheme.muted,
-                                    size: 21,
-                                  ),
-                                  title: Text(
-                                    item.title,
-                                    style: TextStyle(
-                                      color: selected
-                                          ? Colors.white
-                                          : const Color(0xFFD5D5DF),
-                                      fontWeight: selected
-                                          ? FontWeight.w700
-                                          : FontWeight.w500,
-                                      fontSize: 14,
-                                    ),
-                                  ),
-                                  onTap: () => openMenuItem(item.title),
-                                ),
-                              );
-                            }),
-                          ],
-                        ),
-                      ),
-                      Divider(color: appTheme.borderColor, height: 1),
-                      Padding(
-                        padding: const EdgeInsets.fromLTRB(16, 12, 16, 14),
-                        child: InkWell(
-                          borderRadius: BorderRadius.circular(12),
-                          onTap: () {
-                            Navigator.of(context).pop();
-                            openAccountPage();
-                          },
-                          child: Container(
-                            padding: const EdgeInsets.all(12),
-                            decoration: BoxDecoration(
-                              color: appTheme.cardColor,
-                              borderRadius: BorderRadius.circular(12),
-                              border: Border.all(
-                                color: appTheme.purple.withOpacity(0.35),
-                              ),
-                            ),
-                            child: Row(
-                              children: [
-                                CircleAvatar(
-                                  backgroundColor:
-                                      appTheme.purple.withOpacity(0.18),
-                                  child: Icon(
-                                    Icons.person_outline,
-                                    color: appTheme.magenta,
-                                  ),
-                                ),
-                                const SizedBox(width: 12),
-                                Expanded(
-                                  child: Column(
-                                    crossAxisAlignment:
-                                        CrossAxisAlignment.start,
-                                    children: [
-                                      Text(
-                                        loggedName ?? 'Criar Conta / Entrar',
-                                        maxLines: 1,
-                                        overflow: TextOverflow.ellipsis,
-                                        style: const TextStyle(
-                                          fontWeight: FontWeight.bold,
-                                          fontSize: 14,
-                                        ),
-                                      ),
-                                      const SizedBox(height: 2),
-                                      Text(
-                                        loggedEmail ??
-                                            'Toque para acessar seu perfil',
-                                        maxLines: 1,
-                                        overflow: TextOverflow.ellipsis,
-                                        style: TextStyle(
-                                          color: appTheme.muted,
-                                          fontSize: 11,
-                                        ),
-                                      ),
-                                    ],
-                                  ),
-                                ),
-                                Icon(
-                                  Icons.arrow_forward_ios_rounded,
-                                  color: appTheme.magenta,
-                                  size: 15,
-                                ),
-                              ],
-                            ),
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              );
-            }
-
-            Widget buildMonitoring() {
-              final tempText = batteryTemp != null
-                  ? '${batteryTemp!.toStringAsFixed(1)}°C'
-                  : 'Normal';
-              final batDetail = isCharging
-                  ? '$tempText • Carregando'
-                  : '$tempText • Bateria';
-
-              return Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Expanded(
-                    child: MonitorCard(
-                      icon: isCharging
-                          ? Icons.battery_charging_full_rounded
-                          : Icons.battery_full_rounded,
-                      title: 'BATERIA',
-                      value: '$batteryLevel%',
-                      detail: batDetail,
-                      progress: (batteryLevel / 100).clamp(0.0, 1.0),
-                    ),
-                  ),
-                  const SizedBox(width: 6),
-                  Expanded(
-                    child: MonitorCard(
-                      icon: Icons.developer_board_outlined,
-                      title: 'MEMÓRIA RAM',
-                      value: '${(ramPercent * 100).round()}%',
-                      detail: ramDetail,
-                      progress: ramPercent,
-                    ),
-                  ),
-                  const SizedBox(width: 6),
-                  Expanded(
-                    child: MonitorCard(
-                      icon: Icons.storage,
-                      title: 'ARMAZENAMENTO',
-                      value: '${(storagePercent * 100).round()}%',
-                      detail: storageDetail,
-                      progress: storagePercent,
-                    ),
-                  ),
-                ],
-              );
-            }
-
-            Widget buildBoost() {
-              return Container(
-                padding: const EdgeInsets.all(14),
-                decoration: BoxDecoration(
-                  color: const Color(0xFF1A1020),
-                  borderRadius: BorderRadius.circular(12),
-                  border: Border.all(
-                    color: appTheme.purple.withOpacity(0.48),
-                  ),
-                ),
-                child: Row(
-                  children: [
-                    const IconSquare(
-                      icon: Icons.bolt,
-                      size: 43,
-                    ),
-                    const SizedBox(width: 11),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          const Text(
-                            'PURE BOOST',
-                            style: TextStyle(
-                              color: Colors.white,
-                              fontSize: 14,
-                              fontWeight: FontWeight.w900,
-                            ),
-                          ),
-                          const SizedBox(height: 4),
-                          Text(
-                            'Plano de energia - Pure Boost',
-                            style: TextStyle(
-                              color: appTheme.muted,
-                              fontSize: 11,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                    const SizedBox(width: 5),
-                    FilledButton(
-                      onPressed: runPureBoost,
-                      style: FilledButton.styleFrom(
-                        backgroundColor: appTheme.purple,
-                        foregroundColor: Colors.white,
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 14,
-                          vertical: 10,
-                        ),
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(20),
-                        ),
-                        textStyle: const TextStyle(
-                          fontSize: 12,
-                          fontWeight: FontWeight.bold,
-                        ),
-                      ),
-                      child: const Text('Otimizar ›'),
-                    ),
-                  ],
-                ),
-              );
-            }
-          }
-
-          class MonitorCard extends StatelessWidget {
-            final IconData icon;
-            final String title;
-            final String value;
-            final String detail;
-            final double progress;
-
-            const MonitorCard({
-              super.key,
-              required this.icon,
-              required this.title,
-              required this.value,
-              required this.detail,
-              required this.progress,
-            });
-
-            @override
-            Widget build(BuildContext context) {
-              return Container(
-                height: 145,
-                padding: const EdgeInsets.all(9),
-                decoration: BoxDecoration(
-                  color: appTheme.cardColor,
-                  borderRadius: BorderRadius.circular(12),
-                  border: Border.all(color: appTheme.borderColor),
-                ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Icon(icon, color: appTheme.magenta, size: 19),
-                    const SizedBox(height: 6),
-                    SizedBox(
-                      height: 14,
-                      width: double.infinity,
-                      child: FittedBox(
-                        fit: BoxFit.scaleDown,
-                        alignment: Alignment.centerLeft,
-                        child: Text(
-                          title,
-                          maxLines: 1,
-                          style: const TextStyle(
-                            color: Color(0xFFE3DDE8),
-                            fontSize: 10,
-                            fontWeight: FontWeight.w700,
-                          ),
-                        ),
-                      ),
-                    ),
-                    const SizedBox(height: 6),
-                    Text(
-                      value,
-                      style: const TextStyle(
-                        color: Colors.white,
-                        fontSize: 23,
-                        fontWeight: FontWeight.w900,
-                      ),
-                    ),
-                    const SizedBox(height: 6),
-                    ClipRRect(
-                      borderRadius: BorderRadius.circular(4),
-                      child: LinearProgressIndicator(
-                        value: progress,
-                        minHeight: 4,
-                        backgroundColor: appTheme.borderColor,
-                        valueColor:
-                            AlwaysStoppedAnimation<Color>(appTheme.magenta),
-                      ),
-                    ),
-                    const SizedBox(height: 7),
-                    Expanded(
-                      child: Text(
-                        detail,
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          color: appTheme.muted,
-                          fontSize: 10,
-                          height: 1.15,
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-              );
-            }
-          }
-
-          class IconSquare extends StatelessWidget {
-            final IconData icon;
-            final double size;
-
-            const IconSquare({
-              super.key,
-              required this.icon,
-              this.size = 48,
-            });
-
-            @override
-            Widget build(BuildContext context) {
-              return Container(
-                width: size,
-                height: size,
-                decoration: BoxDecoration(
-                  color: appTheme.purple.withOpacity(0.13),
-                  borderRadius: BorderRadius.circular(10),
-                  border: Border.all(
-                    color: appTheme.purple.withOpacity(0.18),
-                  ),
-                ),
-                child: Icon(
-                  icon,
-                  color: appTheme.magenta,
-                  size: size * 0.54,
-                ),
-              );
-            }
-          }
-
-          class OptimizationCard extends StatelessWidget {
-            final Optimization item;
-            final Animation<double> animation;
-            final VoidCallback onTap;
-
-            const OptimizationCard({
-              super.key,
-              required this.item,
-              required this.animation,
-              required this.onTap,
-            });
-
-            @override
-            Widget build(BuildContext context) {
-              return AnimatedBuilder(
-                animation: animation,
-                builder: (context, child) {
-                  return Container(
-                    padding: const EdgeInsets.all(1.2),
-                    decoration: BoxDecoration(
-                      borderRadius: BorderRadius.circular(12),
-                      gradient: SweepGradient(
-                        transform: GradientRotation(
-                          animation.value * 2 * math.pi,
-                        ),
-                        colors: [
-                          appTheme.borderColor,
-                          appTheme.borderColor,
-                          appTheme.purple,
-                          appTheme.magenta,
-                          appTheme.purple,
-                          appTheme.borderColor,
-                        ],
-                        stops: const [0, 0.55, 0.75, 0.80, 0.85, 1],
-                      ),
-                    ),
-                    child: child,
-                  );
-                },
-                child: Material(
-                  color: appTheme.cardColor,
-                  borderRadius: BorderRadius.circular(11),
-                  child: InkWell(
-                    onTap: onTap,
-                    borderRadius: BorderRadius.circular(11),
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 14,
-                        vertical: 14,
-                      ),
-                      child: Row(
-                        children: [
-                          IconSquare(icon: item.icon),
-                          const SizedBox(width: 13),
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text(
-                                  item.title,
-                                  style: const TextStyle(
-                                    color: Colors.white,
-                                    fontSize: 15,
-                                    fontWeight: FontWeight.w800,
-                                  ),
-                                ),
-                                const SizedBox(height: 4),
-                                Text(
-                                  item.description,
-                                  style: TextStyle(
-                                    color: appTheme.muted,
-                                    fontSize: 12,
-                                    height: 1.3,
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                          const SizedBox(width: 10),
-                          Container(
-                            width: 34,
-                            height: 34,
-                            decoration: BoxDecoration(
-                              color: appTheme.purple.withOpacity(0.12),
-                              borderRadius: BorderRadius.circular(9),
-                            ),
-                            child: Icon(
-                              Icons.arrow_forward_rounded,
-                              color: appTheme.magenta,
-                              size: 20,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-                ),
-              );
-            }
-          }
-
-          class PureBoostDialog extends StatefulWidget {
-            const PureBoostDialog({super.key});
-
-            @override
-            State<PureBoostDialog> createState() => _PureBoostDialogState();
-          }
-
-          class _PureBoostDialogState extends State<PureBoostDialog> {
-            final steps = const [
-              'Ativando plano Pure Boost...',
-              'Limpando cache e arquivos temporários...',
-              'Liberando memória RAM em segundo plano...',
-              'Estabilizando desempenho do sistema...',
-            ];
-            int stepIndex = 0;
-            bool done = false;
-            Map<String, dynamic>? result;
-            Timer? timer;
-
-            @override
-            void initState() {
-              super.initState();
-              runBoost();
-            }
-
-            Future<void> runBoost() async {
-              timer = Timer.periodic(const Duration(milliseconds: 550), (_) {
-                if (mounted && stepIndex < steps.length - 1) {
-                  setState(() => stepIndex++);
-                }
-              });
-
-              Map<String, dynamic>? r;
-              try {
-                r = await deviceChannel.invokeMapMethod<String, dynamic>('boost');
-              } catch (_) {}
-
-              await Future.delayed(const Duration(milliseconds: 600));
-              timer?.cancel();
-              if (!mounted) return;
-              setState(() {
-                result = r;
-                done = true;
-              });
-            }
-
-            @override
-            void dispose() {
-              timer?.cancel();
-              super.dispose();
-            }
-
-            String formatBytes(double bytes) {
-              if (bytes >= 1073741824) {
-                return '${(bytes / 1073741824).toStringAsFixed(1)} GB';
-              }
-              if (bytes >= 1048576) {
-                return '${(bytes / 1048576).toStringAsFixed(1)} MB';
-              }
-              return '${(bytes / 1024).toStringAsFixed(0)} KB';
-            }
-
-            @override
-            Widget build(BuildContext context) {
-              final ramFreed = (result?['ramFreed'] as num?)?.toDouble() ?? 0;
-              final cacheFreed = (result?['cacheFreed'] as num?)?.toDouble() ?? 0;
-
-              return AlertDialog(
-                backgroundColor: appTheme.cardColor,
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(14),
-                  side: BorderSide(color: appTheme.purple.withOpacity(0.5)),
-                ),
-                content: !done
-                    ? Column(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          const SizedBox(height: 8),
-                          CircularProgressIndicator(color: appTheme.magenta),
-                          const SizedBox(height: 20),
-                          const Text(
-                            'PURE BOOST',
-                            style: TextStyle(
-                              fontWeight: FontWeight.w900,
-                              fontSize: 17,
-                            ),
-                          ),
-                          const SizedBox(height: 8),
-                          Text(
-                            steps[stepIndex],
-                            textAlign: TextAlign.center,
-                            style: TextStyle(
-                              color: appTheme.muted,
-                              fontSize: 13,
-                            ),
-                          ),
-                        ],
-                      )
-                    : Column(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Icon(
-                            Icons.check_circle_rounded,
-                            color: appTheme.magenta,
-                            size: 54,
-                          ),
-                          const SizedBox(height: 12),
-                          const Text(
-                            'Celular Otimizado!',
-                            style: TextStyle(
-                              fontWeight: FontWeight.w900,
-                              fontSize: 19,
-                            ),
-                          ),
-                          const SizedBox(height: 10),
-                          Text(
-                            ramFreed > 0
-                                ? 'Memória RAM liberada: ${formatBytes(ramFreed)}\nCache limpo: ${formatBytes(cacheFreed)}'
-                                : 'Cache temporário limpo (${formatBytes(cacheFreed)}) e memória otimizada para jogos!',
-                            textAlign: TextAlign.center,
-                            style: TextStyle(
-                              color: appTheme.muted,
-                              fontSize: 13,
-                              height: 1.4,
-                            ),
-                          ),
-                          const SizedBox(height: 16),
-                          OutlinedButton.icon(
-                            onPressed: () {
-                              deviceChannel.invokeMethod('deviceCare');
-                            },
-                            icon: Icon(
-                              Icons.cleaning_services_outlined,
-                              color: appTheme.magenta,
-                              size: 18,
-                            ),
-                            label: const Text('Limpeza Profunda do Aparelho'),
-                          ),
-                          const SizedBox(height: 8),
-                          SizedBox(
-                            width: double.infinity,
-                            child: FilledButton(
-                              style: FilledButton.styleFrom(
-                                backgroundColor: appTheme.purple,
-                              ),
-                              onPressed: () => Navigator.pop(context),
-                              child: const Text('Concluir'),
-                            ),
-                          ),
-                        ],
-                      ),
-              );
-            }
-          }
-
-          class PersonalizarPage extends StatelessWidget {
-            const PersonalizarPage({super.key});
-
+            void openMenuItem(String title) { Navigator.of(context).pop(); if (title == 'Visao geral') return; openSection(title); }
+            Future<void> openAccountPage() async { await Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => const AccountPage())); loadAccountSession(); }
+            Future<void> runPureBoost() async { await showDialog<void>(context: context, barrierDismissible: false, builder: (_) => const PureBoostDialog()); fetchDeviceStatus(); }
             @override
             Widget build(BuildContext context) {
               return AnimatedBuilder(
                 animation: appTheme,
                 builder: (context, _) {
                   return Scaffold(
+                    key: scaffoldKey,
                     backgroundColor: appTheme.background,
-                    appBar: AppBar(
-                      backgroundColor: appTheme.background,
-                      title: const Text('Personalizar App'),
-                    ),
-                    body: ListView(
-                      padding: const EdgeInsets.all(20),
-                      children: [
-                        Text(
-                          'COR DO FUNDO',
-                          style: TextStyle(
-                            color: appTheme.muted,
-                            fontSize: 12,
-                            fontWeight: FontWeight.w800,
-                            letterSpacing: 1.1,
-                          ),
-                        ),
-                        const SizedBox(height: 10),
-                        ...List.generate(AppThemeController.bgOptions.length, (i) {
-                          final item = AppThemeController.bgOptions[i];
-                          final selected = appTheme.bgIndex == i;
-                          return Card(
-                            color: appTheme.cardColor,
-                            margin: const EdgeInsets.only(bottom: 8),
-                            shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(12),
-                              side: BorderSide(
-                                color: selected
-                                    ? appTheme.magenta
-                                    : appTheme.borderColor,
-                              ),
-                            ),
-                            child: ListTile(
-                              leading: CircleAvatar(
-                                backgroundColor: item.$2,
-                                child: Container(
-                                  decoration: BoxDecoration(
-                                    shape: BoxShape.circle,
-                                    border: Border.all(color: Colors.white38),
-                                  ),
-                                ),
-                              ),
-                              title: Text(
-                                item.$1,
-                                style: const TextStyle(fontWeight: FontWeight.bold),
-                              ),
-                              trailing: selected
-                                  ? Icon(Icons.check_circle, color: appTheme.magenta)
-                                  : null,
-                              onTap: () => appTheme.update(bg: i),
-                            ),
-                          );
-                        }),
-                        const SizedBox(height: 20),
-                        Text(
-                          'COR DO NEON / BORDAS',
-                          style: TextStyle(
-                            color: appTheme.muted,
-                            fontSize: 12,
-                            fontWeight: FontWeight.w800,
-                            letterSpacing: 1.1,
-                          ),
-                        ),
-                        const SizedBox(height: 10),
-                        ...List.generate(AppThemeController.accentOptions.length, (i) {
-                          final item = AppThemeController.accentOptions[i];
-                          final selected = appTheme.accentIndex == i;
-                          return Card(
-                            color: appTheme.cardColor,
-                            margin: const EdgeInsets.only(bottom: 8),
-                            shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(12),
-                              side: BorderSide(
-                                color: selected ? item.$3 : appTheme.borderColor,
-                              ),
-                            ),
-                            child: ListTile(
-                              leading: CircleAvatar(backgroundColor: item.$3),
-                              title: Text(
-                                item.$1,
-                                style: const TextStyle(fontWeight: FontWeight.bold),
-                              ),
-                              trailing: selected
-                                  ? Icon(Icons.check_circle, color: item.$3)
-                                  : null,
-                              onTap: () => appTheme.update(accent: i),
-                            ),
-                          );
-                        }),
-                        const SizedBox(height: 20),
-                        SwitchListTile(
-                          tileColor: appTheme.cardColor,
-                          shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(12),
-                          ),
-                          title: const Text(
-                            'Brilho Neon no Topo',
-                            style: TextStyle(fontWeight: FontWeight.bold),
-                          ),
-                          subtitle: const Text('Iluminação suave na parte superior'),
-                          value: appTheme.topGlow,
-                          activeColor: appTheme.magenta,
-                          onChanged: (val) => appTheme.update(glow: val),
-                        ),
-                        const SizedBox(height: 14),
-                        Container(
-                          padding: const EdgeInsets.all(16),
-                          decoration: BoxDecoration(
-                            color: appTheme.cardColor,
-                            borderRadius: BorderRadius.circular(12),
-                            border: Border.all(color: appTheme.borderColor),
-                          ),
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              const Text(
-                                'Velocidade da Borda Girando',
-                                style: TextStyle(fontWeight: FontWeight.bold),
-                              ),
-                              Slider(
-                                value: appTheme.borderSpeed,
-                                min: 2.0,
-                                max: 10.0,
-                                divisions: 8,
-                                activeColor: appTheme.magenta,
-                                label: '${appTheme.borderSpeed.round()}s',
-                                onChanged: (v) => appTheme.update(speed: v),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ],
-                    ),
+                    drawer: buildDrawer(),
+                    body: Stack(children: [
+                      if (appTheme.topGlow) Positioned(top: 0, left: 0, right: 0, child: IgnorePointer(child: Container(height: 150, decoration: BoxDecoration(gradient: LinearGradient(begin: Alignment.topCenter, end: Alignment.bottomCenter, colors: [appTheme.purple.withOpacity(0.19), appTheme.background.withOpacity(0)]))))),
+                      SafeArea(child: Column(children: [buildHeader(), Expanded(child: LayoutBuilder(builder: (context, constraints) {
+                        final horizontalPadding = constraints.maxWidth < 350 ? 14.0 : 20.0;
+                        return ListView(padding: EdgeInsets.fromLTRB(horizontalPadding, 18, horizontalPadding, 28), children: [
+                          Text('VISAO GERAL', style: TextStyle(color: appTheme.muted, fontSize: 11, fontWeight: FontWeight.w700, letterSpacing: 1.2)),
+                          const SizedBox(height: 7),
+                          const Text('Visao geral', style: TextStyle(color: Colors.white, fontSize: 29, fontWeight: FontWeight.w800)),
+                          const SizedBox(height: 20),
+                          buildMonitoring(),
+                          const SizedBox(height: 18),
+                          buildBoost(),
+                          const SizedBox(height: 27),
+                          Text('OTIMIZACOES', style: TextStyle(color: appTheme.muted, fontSize: 12, fontWeight: FontWeight.w800, letterSpacing: 1.2)),
+                          const SizedBox(height: 13),
+                          ...optimizations.map((item) => Padding(padding: const EdgeInsets.only(bottom: 12), child: OptimizationCard(item: item, animation: borderAnimation, onTap: () => openSection(item.title)))),
+                        ]);
+                      }))]),
+                    ]),
                   );
                 },
               );
             }
+            Widget buildHeader() {
+              return Padding(padding: const EdgeInsets.fromLTRB(12, 5, 12, 0), child: Row(children: [
+                IconButton(onPressed: () => scaffoldKey.currentState?.openDrawer(), icon: const Icon(Icons.menu, color: Colors.white, size: 25), tooltip: 'Abrir menu'),
+                Expanded(child: Image.asset('assets/logo.png', height: 68, fit: BoxFit.contain)),
+                IconButton(onPressed: openSettings, tooltip: 'Personalizar', icon: AnimatedBuilder(animation: gearAnimation, builder: (context, child) => Transform.rotate(angle: gearAnimation.value * 2 * math.pi, child: child), child: const Icon(Icons.settings_outlined, color: Colors.white, size: 23))),
+              ]));
+            }
+            Widget buildDrawer() {
+              return Drawer(backgroundColor: const Color(0xFF0D0D14), child: SafeArea(child: Column(children: [
+                Padding(padding: const EdgeInsets.fromLTRB(18, 12, 18, 8), child: Image.asset('assets/logo.png', height: 85, fit: BoxFit.contain)),
+                Divider(color: appTheme.borderColor, height: 1),
+                Expanded(child: ListView(padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8), children: [
+                  ...menuItems.map((item) {
+                    final selected = item.title == 'Visao geral';
+                    return Padding(padding: const EdgeInsets.only(bottom: 3), child: ListTile(dense: true, selected: selected, selectedTileColor: appTheme.purple.withOpacity(0.14), shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)), leading: Icon(item.icon, color: selected ? appTheme.magenta : appTheme.muted, size: 21), title: Text(item.title, style: TextStyle(color: selected ? Colors.white : const Color(0xFFD5D5DF), fontWeight: selected ? FontWeight.w700 : FontWeight.w500, fontSize: 14)), onTap: () => openMenuItem(item.title)));
+                  }),
+                  Divider(color: appTheme.borderColor, height: 16),
+                  ListTile(dense: true, shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)), leading: Icon(adminUnlocked ? Icons.lock_open : Icons.lock_outline, color: appTheme.magenta, size: 21), title: Text(adminUnlocked ? 'Modo Dono ATIVO' : 'Area do Dono', style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600)), subtitle: Text(adminUnlocked ? 'Voce pode adicionar videos' : 'Toque para desbloquear', style: TextStyle(color: appTheme.muted, fontSize: 11)), onTap: () async {
+                    if (!adminUnlocked) {
+                      final ok = await mostrarUnlockAdmin(context);
+                      if (ok && mounted) { Navigator.of(context).pop(); setState(() {}); }
+                    } else {
+                      Navigator.of(context).pop();
+                      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Modo Dono ja esta ativo.')));
+                    }
+                  }),
+                ])),
+                Divider(color: appTheme.borderColor, height: 1),
+                Padding(padding: const EdgeInsets.fromLTRB(16, 12, 16, 14), child: InkWell(borderRadius: BorderRadius.circular(12), onTap: () { Navigator.of(context).pop(); openAccountPage(); }, child: Container(padding: const EdgeInsets.all(12), decoration: BoxDecoration(color: appTheme.cardColor, borderRadius: BorderRadius.circular(12), border: Border.all(color: appTheme.purple.withOpacity(0.35))), child: Row(children: [
+                  ClipOval(child: Image.asset('assets/logo.png', width: 48, height: 48, fit: BoxFit.cover)),
+                  const SizedBox(width: 12),
+                  Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                    Text(loggedName ?? 'Criar Conta / Entrar', maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14)),
+                    const SizedBox(height: 2),
+                    Text(loggedEmail ?? 'Toque para acessar seu perfil', maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(color: appTheme.muted, fontSize: 11)),
+                  ])),
+                  Icon(Icons.arrow_forward_ios_rounded, color: appTheme.magenta, size: 15),
+                ])))),
+              ])));
+            }
+            Widget buildMonitoring() {
+              final tempText = batteryTemp != null ? '${batteryTemp!.toStringAsFixed(1)}C' : 'Normal';
+              final batDetail = isCharging ? '$tempText - Carregando' : '$tempText - Bateria';
+              return Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                Expanded(child: MonitorCard(icon: isCharging ? Icons.battery_charging_full_rounded : Icons.battery_full_rounded, title: 'BATERIA', value: '$batteryLevel%', detail: batDetail, progress: (batteryLevel / 100).clamp(0.0, 1.0))),
+                const SizedBox(width: 6),
+                Expanded(child: MonitorCard(icon: Icons.developer_board_outlined, title: 'MEMORIA RAM', value: '${(ramPercent * 100).round()}%', detail: ramDetail, progress: ramPercent)),
+                const SizedBox(width: 6),
+                Expanded(child: MonitorCard(icon: Icons.storage, title: 'ARMAZENAMENTO', value: '${(storagePercent * 100).round()}%', detail: storageDetail, progress: storagePercent)),
+              ]);
+            }
+            Widget buildBoost() {
+              return Container(padding: const EdgeInsets.all(14), decoration: BoxDecoration(color: const Color(0xFF1A1020), borderRadius: BorderRadius.circular(12), border: Border.all(color: appTheme.purple.withOpacity(0.48))), child: Row(children: [
+                const IconSquare(icon: Icons.bolt, size: 43),
+                const SizedBox(width: 11),
+                Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  const Text('PURE BOOST', style: TextStyle(color: Colors.white, fontSize: 14, fontWeight: FontWeight.w900)),
+                  const SizedBox(height: 4),
+                  Text('Plano de energia - Pure Boost', style: TextStyle(color: appTheme.muted, fontSize: 11)),
+                ])),
+                const SizedBox(width: 5),
+                FilledButton(onPressed: runPureBoost, style: FilledButton.styleFrom(backgroundColor: appTheme.purple, foregroundColor: Colors.white, padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10), shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)), textStyle: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold)), child: const Text('Otimizar >')),
+              ]));
+            }
           }
-
+          class MonitorCard extends StatelessWidget {
+            final IconData icon;
+            final String title;
+            final String value;
+            final String detail;
+            final double progress;
+            const MonitorCard({super.key, required this.icon, required this.title, required this.value, required this.detail, required this.progress});
+            @override
+            Widget build(BuildContext context) {
+              return Container(height: 145, padding: const EdgeInsets.all(9), decoration: BoxDecoration(color: appTheme.cardColor, borderRadius: BorderRadius.circular(12), border: Border.all(color: appTheme.borderColor)), child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                Icon(icon, color: appTheme.magenta, size: 19),
+                const SizedBox(height: 6),
+                SizedBox(height: 14, width: double.infinity, child: FittedBox(fit: BoxFit.scaleDown, alignment: Alignment.centerLeft, child: Text(title, maxLines: 1, style: const TextStyle(color: Color(0xFFE3DDE8), fontSize: 10, fontWeight: FontWeight.w700)))),
+                const SizedBox(height: 6),
+                Text(value, style: const TextStyle(color: Colors.white, fontSize: 23, fontWeight: FontWeight.w900)),
+                const SizedBox(height: 6),
+                ClipRRect(borderRadius: BorderRadius.circular(4), child: LinearProgressIndicator(value: progress, minHeight: 4, backgroundColor: appTheme.borderColor, valueColor: AlwaysStoppedAnimation<Color>(appTheme.magenta))),
+                const SizedBox(height: 7),
+                Expanded(child: Text(detail, maxLines: 2, overflow: TextOverflow.ellipsis, style: TextStyle(color: appTheme.muted, fontSize: 10, height: 1.15))),
+              ]));
+            }
+          }
+          class IconSquare extends StatelessWidget {
+            final IconData icon;
+            final double size;
+            const IconSquare({super.key, required this.icon, this.size = 48});
+            @override
+            Widget build(BuildContext context) {
+              return Container(width: size, height: size, decoration: BoxDecoration(color: appTheme.purple.withOpacity(0.13), borderRadius: BorderRadius.circular(10), border: Border.all(color: appTheme.purple.withOpacity(0.18))), child: Icon(icon, color: appTheme.magenta, size: size * 0.54));
+            }
+          }
+          class OptimizationCard extends StatelessWidget {
+            final Optimization item;
+            final Animation<double> animation;
+            final VoidCallback onTap;
+            const OptimizationCard({super.key, required this.item, required this.animation, required this.onTap});
+            @override
+            Widget build(BuildContext context) {
+              return AnimatedBuilder(animation: animation, builder: (context, child) {
+                return Container(padding: const EdgeInsets.all(1.2), decoration: BoxDecoration(borderRadius: BorderRadius.circular(12), gradient: SweepGradient(transform: GradientRotation(animation.value * 2 * math.pi), colors: [appTheme.borderColor, appTheme.borderColor, appTheme.purple, appTheme.magenta, appTheme.purple, appTheme.borderColor], stops: const [0, 0.55, 0.75, 0.80, 0.85, 1])), child: child);
+              }, child: Material(color: appTheme.cardColor, borderRadius: BorderRadius.circular(11), child: InkWell(onTap: onTap, borderRadius: BorderRadius.circular(11), child: Padding(padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14), child: Row(children: [
+                IconSquare(icon: item.icon),
+                const SizedBox(width: 13),
+                Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  Text(item.title, style: const TextStyle(color: Colors.white, fontSize: 15, fontWeight: FontWeight.w800)),
+                  const SizedBox(height: 4),
+                  Text(item.description, style: TextStyle(color: appTheme.muted, fontSize: 12, height: 1.3)),
+                ])),
+                const SizedBox(width: 10),
+                Container(width: 34, height: 34, decoration: BoxDecoration(color: appTheme.purple.withOpacity(0.12), borderRadius: BorderRadius.circular(9)), child: Icon(Icons.arrow_forward_rounded, color: appTheme.magenta, size: 20)),
+              ])))));
+            }
+          }
+          class PureBoostDialog extends StatefulWidget {
+            const PureBoostDialog({super.key});
+            @override
+            State<PureBoostDialog> createState() => _PureBoostDialogState();
+          }
+          class _PureBoostDialogState extends State<PureBoostDialog> {
+            final steps = const ['Ativando plano Pure Boost...', 'Limpando cache e arquivos temporarios...', 'Liberando memoria RAM em segundo plano...', 'Estabilizando desempenho do sistema...'];
+            int stepIndex = 0;
+            bool done = false;
+            Map<String, dynamic>? result;
+            Timer? timer;
+            @override
+            void initState() { super.initState(); runBoost(); }
+            Future<void> runBoost() async {
+              timer = Timer.periodic(const Duration(milliseconds: 550), (_) { if (mounted && stepIndex < steps.length - 1) setState(() => stepIndex++); });
+              Map<String, dynamic>? r;
+              try { r = await deviceChannel.invokeMapMethod<String, dynamic>('boost'); } catch (_) {}
+              await Future.delayed(const Duration(milliseconds: 600));
+              timer?.cancel();
+              if (!mounted) return;
+              setState(() { result = r; done = true; });
+            }
+            @override
+            void dispose() { timer?.cancel(); super.dispose(); }
+            String formatBytes(double bytes) {
+              if (bytes >= 1073741824) return '${(bytes / 1073741824).toStringAsFixed(1)} GB';
+              if (bytes >= 1048576) return '${(bytes / 1048576).toStringAsFixed(1)} MB';
+              return '${(bytes / 1024).toStringAsFixed(0)} KB';
+            }
+            @override
+            Widget build(BuildContext context) {
+              final ramFreed = (result?['ramFreed'] as num?)?.toDouble() ?? 0;
+              final cacheFreed = (result?['cacheFreed'] as num?)?.toDouble() ?? 0;
+              final killed = (result?['killedCount'] as num?)?.toInt() ?? 0;
+              return AlertDialog(backgroundColor: appTheme.cardColor, shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14), side: BorderSide(color: appTheme.purple.withOpacity(0.5))), content: !done ? Column(mainAxisSize: MainAxisSize.min, children: [
+                const SizedBox(height: 8),
+                CircularProgressIndicator(color: appTheme.magenta),
+                const SizedBox(height: 20),
+                const Text('PURE BOOST', style: TextStyle(fontWeight: FontWeight.w900, fontSize: 17)),
+                const SizedBox(height: 8),
+                Text(steps[stepIndex], textAlign: TextAlign.center, style: TextStyle(color: appTheme.muted, fontSize: 13)),
+              ]) : Column(mainAxisSize: MainAxisSize.min, children: [
+                Icon(Icons.check_circle_rounded, color: appTheme.magenta, size: 54),
+                const SizedBox(height: 12),
+                const Text('Celular Otimizado!', style: TextStyle(fontWeight: FontWeight.w900, fontSize: 19)),
+                const SizedBox(height: 10),
+                Text('RAM liberada: ${formatBytes(ramFreed)}\nCache limpo: ${formatBytes(cacheFreed)}\nProcessos encerrados: $killed', textAlign: TextAlign.center, style: TextStyle(color: appTheme.muted, fontSize: 13, height: 1.4)),
+                const SizedBox(height: 16),
+                OutlinedButton.icon(onPressed: () { deviceChannel.invokeMethod('deviceCare'); }, icon: Icon(Icons.cleaning_services_outlined, color: appTheme.magenta, size: 18), label: const Text('Limpeza Profunda do Aparelho')),
+                const SizedBox(height: 8),
+                SizedBox(width: double.infinity, child: FilledButton(style: FilledButton.styleFrom(backgroundColor: appTheme.purple), onPressed: () => Navigator.pop(context), child: const Text('Concluir'))),
+              ]));
+            }
+          }
+          class PersonalizarPage extends StatelessWidget {
+            const PersonalizarPage({super.key});
+            @override
+            Widget build(BuildContext context) {
+              return AnimatedBuilder(animation: appTheme, builder: (context, _) {
+                return Scaffold(backgroundColor: appTheme.background, appBar: AppBar(backgroundColor: appTheme.background, title: const Text('Personalizar App')), body: ListView(padding: const EdgeInsets.all(20), children: [
+                  Text('COR DO FUNDO', style: TextStyle(color: appTheme.muted, fontSize: 12, fontWeight: FontWeight.w800, letterSpacing: 1.1)),
+                  const SizedBox(height: 10),
+                  ...List.generate(AppThemeController.bgOptions.length, (i) {
+                    final item = AppThemeController.bgOptions[i];
+                    final selected = appTheme.bgIndex == i;
+                    return Card(color: appTheme.cardColor, margin: const EdgeInsets.only(bottom: 8), shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12), side: BorderSide(color: selected ? appTheme.magenta : appTheme.borderColor)), child: ListTile(leading: CircleAvatar(backgroundColor: item.$2), title: Text(item.$1, style: const TextStyle(fontWeight: FontWeight.bold)), trailing: selected ? Icon(Icons.check_circle, color: appTheme.magenta) : null, onTap: () => appTheme.update(bg: i)));
+                  }),
+                  const SizedBox(height: 20),
+                  Text('COR DO NEON / BORDAS', style: TextStyle(color: appTheme.muted, fontSize: 12, fontWeight: FontWeight.w800, letterSpacing: 1.1)),
+                  const SizedBox(height: 10),
+                  ...List.generate(AppThemeController.accentOptions.length, (i) {
+                    final item = AppThemeController.accentOptions[i];
+                    final selected = appTheme.accentIndex == i;
+                    return Card(color: appTheme.cardColor, margin: const EdgeInsets.only(bottom: 8), shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12), side: BorderSide(color: selected ? item.$3 : appTheme.borderColor)), child: ListTile(leading: CircleAvatar(backgroundColor: item.$3), title: Text(item.$1, style: const TextStyle(fontWeight: FontWeight.bold)), trailing: selected ? Icon(Icons.check_circle, color: item.$3) : null, onTap: () => appTheme.update(accent: i)));
+                  }),
+                  const SizedBox(height: 20),
+                  SwitchListTile(tileColor: appTheme.cardColor, shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)), title: const Text('Brilho Neon no Topo', style: TextStyle(fontWeight: FontWeight.bold)), subtitle: const Text('Iluminacao suave na parte superior'), value: appTheme.topGlow, activeColor: appTheme.magenta, onChanged: (val) => appTheme.update(glow: val)),
+                  const SizedBox(height: 14),
+                  Container(padding: const EdgeInsets.all(16), decoration: BoxDecoration(color: appTheme.cardColor, borderRadius: BorderRadius.circular(12), border: Border.all(color: appTheme.borderColor)), child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                    const Text('Velocidade da Borda Girando', style: TextStyle(fontWeight: FontWeight.bold)),
+                    Slider(value: appTheme.borderSpeed, min: 2.0, max: 10.0, divisions: 8, activeColor: appTheme.magenta, label: '${appTheme.borderSpeed.round()}s', onChanged: (v) => appTheme.update(speed: v)),
+                  ])),
+                ]));
+              });
+            }
+          }
           class CategoryMediaPage extends StatefulWidget {
             final String categoryTitle;
-
-            const CategoryMediaPage({
-              super.key,
-              required this.categoryTitle,
-            });
-
+            const CategoryMediaPage({super.key, required this.categoryTitle});
             @override
             State<CategoryMediaPage> createState() => _CategoryMediaPageState();
           }
-
           class _CategoryMediaPageState extends State<CategoryMediaPage> {
             Map<String, List<Map<String, String>>> allMedia = {};
             bool loading = true;
-
             static const defaultMedia = <String, List<Map<String, String>>>{
-              'Windows': [
-                {
-                  'title': 'Otimização Completa de FPS e Latência',
-                  'desc': 'Configurações de gráficos, energia e inicialização limpa.',
-                  'url': 'https://www.youtube.com/results?search_query=otimizacao+windows+fps+free+fire',
-                },
-              ],
-              'Free Fire': [
-                {
-                  'title': 'Sensi Pureza VIP Atualizada',
-                  'desc': 'Geral: 98 | Ponto Vermelho: 95 | Mira 2x: 96 | Mira 4x: 94 | DPI: 600',
-                  'url': 'https://www.youtube.com/results?search_query=melhor+sensi+free+fire',
-                },
-              ],
-              'Emulador': [
-                {
-                  'title': 'Ajuste MSI App Player & BlueStacks',
-                  'desc': 'Configuração de resolução, CPU, RAM e ajuste X/Y.',
-                  'url': 'https://www.youtube.com/results?search_query=configuracao+msi+free+fire',
-                },
-              ],
+              'Windows': [{'title': 'Otimizacao Completa de FPS e Latencia', 'desc': 'Configuracoes de graficos, energia e inicializacao limpa.', 'url': 'https://www.youtube.com/results?search_query=otimizacao+windows+fps+free+fire', 'type': 'link'}],
+              'Free Fire': [{'title': 'Sensi Pureza VIP Atualizada', 'desc': 'Geral: 98 | Ponto Vermelho: 95 | Mira 2x: 96 | Mira 4x: 94 | DPI: 600', 'url': 'https://www.youtube.com/results?search_query=melhor+sensi+free+fire', 'type': 'link'}],
+              'Emulador': [{'title': 'Ajuste MSI App Player & BlueStacks', 'desc': 'Configuracao de resolucao, CPU, RAM e ajuste X/Y.', 'url': 'https://www.youtube.com/results?search_query=configuracao+msi+free+fire', 'type': 'link'}],
             };
-
             @override
-            void initState() {
-              super.initState();
-              loadVideos();
-            }
-
+            void initState() { super.initState(); loadVideos(); }
             Future<void> loadVideos() async {
               Map<String, List<Map<String, String>>> loaded = {};
-              for (final entry in defaultMedia.entries) {
-                loaded[entry.key] = List<Map<String, String>>.from(entry.value);
-              }
-
+              for (final entry in defaultMedia.entries) { loaded[entry.key] = List<Map<String, String>>.from(entry.value); }
               try {
-                final localRaw = await deviceChannel.invokeMethod<String>(
-                  'loadString',
-                  {'key': 'custom_videos_v1'},
-                );
+                final localRaw = await deviceChannel.invokeMethod<String>('loadString', {'key': 'custom_videos_v1'});
                 if (localRaw != null && localRaw.isNotEmpty) {
                   final decoded = jsonDecode(localRaw) as Map<String, dynamic>;
-                  decoded.forEach((k, v) {
-                    if (v is List) {
-                      loaded[k] = v
-                          .map((e) => Map<String, String>.from(e as Map))
-                          .toList();
-                    }
-                  });
+                  decoded.forEach((k, v) { if (v is List) loaded[k] = v.map((e) => Map<String, String>.from(e as Map)).toList(); });
                 }
               } catch (_) {}
-
-              // Tenta sincronizar conteudos.json do repositório GitHub se você criar um lá
               try {
-                final client = HttpClient()
-                  ..connectionTimeout = const Duration(seconds: 4);
-                final req = await client.getUrl(
-                  Uri.parse(
-                    'https://raw.githubusercontent.com/mvthebest007-crypto/pureza-sensi/main/conteudos.json',
-                  ),
-                );
+                final client = HttpClient()..connectionTimeout = const Duration(seconds: 4);
+                final req = await client.getUrl(Uri.parse(remoteConteudosUrl));
                 final res = await req.close();
                 if (res.statusCode == 200) {
                   final body = await res.transform(utf8.decoder).join();
                   final remote = jsonDecode(body) as Map<String, dynamic>;
-                  remote.forEach((k, v) {
-                    if (v is List) {
-                      loaded[k] = v
-                          .map((e) => Map<String, String>.from(e as Map))
-                          .toList();
-                    }
-                  });
+                  remote.forEach((k, v) { if (v is List) loaded[k] = v.map((e) => Map<String, String>.from(e as Map)).toList(); });
                 }
               } catch (_) {}
-
               if (!mounted) return;
-              setState(() {
-                allMedia = loaded;
-                loading = false;
-              });
+              setState(() { allMedia = loaded; loading = false; });
             }
-
-            Future<void> saveAllMedia() async {
+            Future<void> saveAllMedia() async { try { await deviceChannel.invokeMethod('saveString', {'key': 'custom_videos_v1', 'value': jsonEncode(allMedia)}); } catch (_) {} }
+            Future<bool> pushToGitHub() async {
+              if (githubToken.contains('COLE_SEU_TOKEN')) {
+                if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Token do GitHub nao configurado! Veja o apk.yml')));
+                return false;
+              }
               try {
-                await deviceChannel.invokeMethod('saveString', {
-                  'key': 'custom_videos_v1',
-                  'value': jsonEncode(allMedia),
-                });
-              } catch (_) {}
+                final headers = {'Authorization': 'Bearer $githubToken', 'Accept': 'application/vnd.github+json'};
+                final getUrl = Uri.parse('https://api.github.com/repos/$githubRepo/contents/conteudos.json');
+                final getRes = await http.get(getUrl, headers: headers);
+                String? sha;
+                if (getRes.statusCode == 200) { final data = jsonDecode(getRes.body) as Map<String, dynamic>; sha = data['sha'] as String?; }
+                final content = base64Encode(utf8.encode(jsonEncode(allMedia)));
+                final body = <String, dynamic>{'message': 'Atualizar videos Pureza Sensi', 'content': content, 'branch': 'main'};
+                if (sha != null) body['sha'] = sha;
+                final putRes = await http.put(getUrl, headers: {...headers, 'Content-Type': 'application/json'}, body: jsonEncode(body));
+                if (putRes.statusCode == 200 || putRes.statusCode == 201) {
+                  if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Publicado! Todos os usuarios vao ver agora.')));
+                  return true;
+                } else {
+                  if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Erro GitHub: ${putRes.statusCode}')));
+                  return false;
+                }
+              } catch (e) {
+                if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Erro ao publicar: $e')));
+                return false;
+              }
             }
-
+            Future<String?> uploadToCatbox(String path) async {
+              try {
+                final req = http.MultipartRequest('POST', Uri.parse('https://catbox.moe/user/api.php'));
+                req.fields['reqtype'] = 'fileupload';
+                req.files.add(await http.MultipartFile.fromPath('fileToUpload', path));
+                final streamed = await req.send();
+                final resp = await http.Response.fromStream(streamed);
+                final url = resp.body.trim();
+                if (url.startsWith('http')) return url;
+                return null;
+              } catch (_) { return null; }
+            }
+            Future<void> pickAndUploadVideo(String title, String desc) async {
+              final picked = await FilePicker.platform.pickFiles(type: FileType.video, allowMultiple: false);
+              if (picked == null || picked.files.isEmpty) return;
+              final path = picked.files.single.path;
+              if (path == null) return;
+              if (!mounted) return;
+              showDialog<void>(context: context, barrierDismissible: false, builder: (_) => AlertDialog(backgroundColor: appTheme.cardColor, content: Column(mainAxisSize: MainAxisSize.min, children: [CircularProgressIndicator(color: appTheme.magenta), const SizedBox(height: 16), const Text('Enviando video da galeria...\nPode demorar pelo tamanho do video.', textAlign: TextAlign.center)])));
+              final url = await uploadToCatbox(path);
+              if (!mounted) return;
+              Navigator.pop(context);
+              if (url == null) { ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Erro ao enviar video. Tente de novo.'))); return; }
+              final newItem = {'title': title.isEmpty ? 'Video novo' : title, 'desc': desc, 'url': url, 'type': 'video'};
+              final list = List<Map<String, String>>.from(allMedia[widget.categoryTitle] ?? []);
+              list.insert(0, newItem);
+              setState(() { allMedia[widget.categoryTitle] = list; });
+              await saveAllMedia();
+              await pushToGitHub();
+            }
             void showAddVideoModal() {
               final titleCtrl = TextEditingController();
               final descCtrl = TextEditingController();
               final urlCtrl = TextEditingController();
-
-              showDialog<void>(
-                context: context,
-                builder: (ctx) => AlertDialog(
-                  backgroundColor: appTheme.cardColor,
-                  title: Text('Adicionar em ${widget.categoryTitle}'),
-                  content: SingleChildScrollView(
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        TextField(
-                          controller: titleCtrl,
-                          decoration: const InputDecoration(
-                            labelText: 'Título do Vídeo ou Config',
-                            border: OutlineInputBorder(),
-                          ),
-                        ),
-                        const SizedBox(height: 12),
-                        TextField(
-                          controller: descCtrl,
-                          maxLines: 3,
-                          decoration: const InputDecoration(
-                            labelText: 'Descrição / Sensi / Comandos',
-                            border: OutlineInputBorder(),
-                          ),
-                        ),
-                        const SizedBox(height: 12),
-                        TextField(
-                          controller: urlCtrl,
-                          decoration: const InputDecoration(
-                            labelText: 'Link do Vídeo (YouTube, TikTok, Drive)',
-                            hintText: 'https://...',
-                            border: OutlineInputBorder(),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                  actions: [
-                    TextButton(
-                      onPressed: () => Navigator.pop(ctx),
-                      child: const Text('Cancelar'),
-                    ),
-                    FilledButton(
-                      style: FilledButton.styleFrom(
-                        backgroundColor: appTheme.purple,
-                      ),
-                      onPressed: () {
-                        final t = titleCtrl.text.trim();
-                        if (t.isEmpty) return;
-                        final list = List<Map<String, String>>.from(
-                          allMedia[widget.categoryTitle] ?? [],
-                        );
-                        list.insert(0, {
-                          'title': t,
-                          'desc': descCtrl.text.trim(),
-                          'url': urlCtrl.text.trim(),
-                        });
-                        setState(() {
-                          allMedia[widget.categoryTitle] = list;
-                        });
-                        saveAllMedia();
-                        Navigator.pop(ctx);
-                      },
-                      child: const Text('Salvar'),
-                    ),
-                  ],
-                ),
-              );
+              showDialog<void>(context: context, builder: (ctx) => AlertDialog(backgroundColor: appTheme.cardColor, title: Text('Adicionar em ${widget.categoryTitle}'), content: SingleChildScrollView(child: Column(mainAxisSize: MainAxisSize.min, children: [
+                TextField(controller: titleCtrl, decoration: const InputDecoration(labelText: 'Titulo do Video', border: OutlineInputBorder())),
+                const SizedBox(height: 12),
+                TextField(controller: descCtrl, maxLines: 3, decoration: const InputDecoration(labelText: 'Descricao / Sensi', border: OutlineInputBorder())),
+                const SizedBox(height: 12),
+                TextField(controller: urlCtrl, decoration: const InputDecoration(labelText: 'Link (YouTube, TikTok, Drive) - opcional', hintText: 'https://...', border: OutlineInputBorder())),
+              ])), actions: [
+                TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancelar')),
+                OutlinedButton.icon(onPressed: () { Navigator.pop(ctx); pickAndUploadVideo(titleCtrl.text.trim(), descCtrl.text.trim()); }, icon: Icon(Icons.video_library, color: appTheme.magenta), label: const Text('Da Galeria')),
+                FilledButton(style: FilledButton.styleFrom(backgroundColor: appTheme.purple), onPressed: () {
+                  final t = titleCtrl.text.trim();
+                  if (t.isEmpty) return;
+                  final list = List<Map<String, String>>.from(allMedia[widget.categoryTitle] ?? []);
+                  list.insert(0, {'title': t, 'desc': descCtrl.text.trim(), 'url': urlCtrl.text.trim(), 'type': 'link'});
+                  setState(() { allMedia[widget.categoryTitle] = list; });
+                  saveAllMedia();
+                  Navigator.pop(ctx);
+                  pushToGitHub();
+                }, child: const Text('Salvar Link')),
+              ]));
             }
-
             void showSyncModal() {
               final importCtrl = TextEditingController();
-              showDialog<void>(
-                context: context,
-                builder: (ctx) => AlertDialog(
-                  backgroundColor: appTheme.cardColor,
-                  title: const Text('Compartilhar com Todos'),
-                  content: SingleChildScrollView(
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        Text(
-                          'Copie o código abaixo para mandar para seus amigos importarem ou cole num arquivo chamado conteudos.json no seu GitHub para atualizar o app de todo mundo automaticamente!',
-                          style: TextStyle(color: appTheme.muted, fontSize: 12.5),
-                        ),
-                        const SizedBox(height: 12),
-                        OutlinedButton.icon(
-                          onPressed: () {
-                            Clipboard.setData(
-                              ClipboardData(text: jsonEncode(allMedia)),
-                            );
-                            ScaffoldMessenger.of(context).showSnackBar(
-                              const SnackBar(
-                                content: Text('Código copiado com sucesso!'),
-                              ),
-                            );
-                          },
-                          icon: Icon(Icons.copy, color: appTheme.magenta),
-                          label: const Text('Copiar Meus Vídeos / Configs'),
-                        ),
-                        const SizedBox(height: 14),
-                        TextField(
-                          controller: importCtrl,
-                          maxLines: 3,
-                          decoration: const InputDecoration(
-                            labelText: 'Colar código de atualização aqui',
-                            border: OutlineInputBorder(),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                  actions: [
-                    TextButton(
-                      onPressed: () => Navigator.pop(ctx),
-                      child: const Text('Fechar'),
-                    ),
-                    FilledButton(
-                      style: FilledButton.styleFrom(
-                        backgroundColor: appTheme.purple,
-                      ),
-                      onPressed: () {
-                        try {
-                          final decoded = jsonDecode(importCtrl.text.trim())
-                              as Map<String, dynamic>;
-                          final updated = <String, List<Map<String, String>>>{};
-                          decoded.forEach((k, v) {
-                            if (v is List) {
-                              updated[k] = v
-                                  .map((e) => Map<String, String>.from(e as Map))
-                                  .toList();
-                            }
-                          });
-                          setState(() => allMedia = updated);
-                          saveAllMedia();
-                          Navigator.pop(ctx);
-                          ScaffoldMessenger.of(context).showSnackBar(
-                            const SnackBar(
-                              content: Text('Vídeos e configurações atualizados!'),
-                            ),
-                          );
-                        } catch (_) {
-                          ScaffoldMessenger.of(context).showSnackBar(
-                            const SnackBar(content: Text('Código inválido.')),
-                          );
-                        }
-                      },
-                      child: const Text('Importar'),
-                    ),
-                  ],
-                ),
-              );
+              showDialog<void>(context: context, builder: (ctx) => AlertDialog(backgroundColor: appTheme.cardColor, title: const Text('Compartilhar com Todos'), content: SingleChildScrollView(child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+                Text('Copie o codigo para mandar para amigos ou use o botao Da Galeria que ja publica sozinho no GitHub!', style: TextStyle(color: appTheme.muted, fontSize: 12.5)),
+                const SizedBox(height: 12),
+                OutlinedButton.icon(onPressed: () { Clipboard.setData(ClipboardData(text: jsonEncode(allMedia))); ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Codigo copiado!'))); }, icon: Icon(Icons.copy, color: appTheme.magenta), label: const Text('Copiar Meus Videos')),
+                const SizedBox(height: 14),
+                TextField(controller: importCtrl, maxLines: 3, decoration: const InputDecoration(labelText: 'Colar codigo aqui', border: OutlineInputBorder())),
+              ])), actions: [
+                TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Fechar')),
+                FilledButton(style: FilledButton.styleFrom(backgroundColor: appTheme.purple), onPressed: () {
+                  try {
+                    final decoded = jsonDecode(importCtrl.text.trim()) as Map<String, dynamic>;
+                    final updated = <String, List<Map<String, String>>>{};
+                    decoded.forEach((k, v) { if (v is List) updated[k] = v.map((e) => Map<String, String>.from(e as Map)).toList(); });
+                    setState(() => allMedia = updated);
+                    saveAllMedia();
+                    Navigator.pop(ctx);
+                    ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Atualizado!')));
+                  } catch (_) { ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Codigo invalido.'))); }
+                }, child: const Text('Importar')),
+              ]));
             }
-
+            bool isVideoItem(Map<String, String> item) {
+              final url = (item['url'] ?? '').toLowerCase();
+              return item['type'] == 'video' || url.endsWith('.mp4') || url.contains('catbox') || url.contains('files.catbox');
+            }
+            void openItem(Map<String, String> item) {
+              final url = item['url'] ?? '';
+              if (url.isEmpty) return;
+              if (isVideoItem(item)) {
+                Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => VideoPlayerPage(url: url, title: item['title'] ?? 'Video')));
+              } else {
+                deviceChannel.invokeMethod('openUrl', {'url': url});
+              }
+            }
             @override
             Widget build(BuildContext context) {
               final items = allMedia[widget.categoryTitle] ?? [];
-
-              return Scaffold(
-                backgroundColor: appTheme.background,
-                appBar: AppBar(
-                  backgroundColor: appTheme.background,
-                  title: Text(widget.categoryTitle),
-                  actions: [
-                    IconButton(
-                      onPressed: showSyncModal,
-                      tooltip: 'Sincronizar / Compartilhar',
-                      icon: Icon(Icons.cloud_upload_outlined, color: appTheme.magenta),
-                    ),
-                  ],
-                ),
-                floatingActionButton: FloatingActionButton.extended(
-                  backgroundColor: appTheme.purple,
-                  foregroundColor: Colors.white,
-                  onPressed: showAddVideoModal,
-                  icon: const Icon(Icons.video_call_rounded),
-                  label: const Text('Adicionar Vídeo'),
-                ),
-                body: loading
-                    ? Center(
-                        child: CircularProgressIndicator(color: appTheme.magenta),
-                      )
-                    : items.isEmpty
-                        ? Center(
-                            child: Padding(
-                              padding: const EdgeInsets.all(24),
-                              child: Column(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  Icon(
-                                    Icons.ondemand_video_rounded,
-                                    color: appTheme.magenta,
-                                    size: 58,
-                                  ),
-                                  const SizedBox(height: 16),
-                                  Text(
-                                    'Nenhum vídeo em ${widget.categoryTitle}',
-                                    textAlign: TextAlign.center,
-                                    style: const TextStyle(
-                                      fontSize: 19,
-                                      fontWeight: FontWeight.bold,
-                                    ),
-                                  ),
-                                  const SizedBox(height: 8),
-                                  Text(
-                                    'Toque em "Adicionar Vídeo" abaixo para colocar vídeos, tutoriais ou configurações aqui.',
-                                    textAlign: TextAlign.center,
-                                    style: TextStyle(color: appTheme.muted),
-                                  ),
-                                ],
-                              ),
-                            ),
-                          )
-                        : ListView.builder(
-                            padding: const EdgeInsets.fromLTRB(16, 12, 16, 90),
-                            itemCount: items.length,
-                            itemBuilder: (context, index) {
-                              final item = items[index];
-                              final url = item['url'] ?? '';
-                              final desc = item['desc'] ?? '';
-
-                              return Container(
-                                margin: const EdgeInsets.only(bottom: 14),
-                                decoration: BoxDecoration(
-                                  color: appTheme.cardColor,
-                                  borderRadius: BorderRadius.circular(12),
-                                  border: Border.all(color: appTheme.borderColor),
-                                ),
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    InkWell(
-                                      borderRadius: const BorderRadius.vertical(
-                                        top: Radius.circular(12),
-                                      ),
-                                      onTap: url.isNotEmpty
-                                          ? () => deviceChannel.invokeMethod(
-                                                'openUrl',
-                                                {'url': url},
-                                              )
-                                          : null,
-                                      child: Container(
-                                        height: 135,
-                                        width: double.infinity,
-                                        decoration: BoxDecoration(
-                                          borderRadius:
-                                              const BorderRadius.vertical(
-                                            top: Radius.circular(12),
-                                          ),
-                                          gradient: LinearGradient(
-                                            colors: [
-                                              appTheme.purple.withOpacity(0.32),
-                                              const Color(0xFF151022),
-                                            ],
-                                          ),
-                                        ),
-                                        child: Center(
-                                          child: Container(
-                                            width: 56,
-                                            height: 56,
-                                            decoration: BoxDecoration(
-                                              color: appTheme.purple,
-                                              shape: BoxShape.circle,
-                                              boxShadow: [
-                                                BoxShadow(
-                                                  color: appTheme.magenta
-                                                      .withOpacity(0.45),
-                                                  blurRadius: 16,
-                                                ),
-                                              ],
-                                            ),
-                                            child: const Icon(
-                                              Icons.play_arrow_rounded,
-                                              color: Colors.white,
-                                              size: 36,
-                                            ),
-                                          ),
-                                        ),
-                                      ),
-                                    ),
-                                    Padding(
-                                      padding: const EdgeInsets.all(14),
-                                      child: Column(
-                                        crossAxisAlignment:
-                                            CrossAxisAlignment.start,
-                                        children: [
-                                          Row(
-                                            children: [
-                                              Expanded(
-                                                child: Text(
-                                                  item['title'] ?? '',
-                                                  style: const TextStyle(
-                                                    fontSize: 16,
-                                                    fontWeight: FontWeight.w800,
-                                                  ),
-                                                ),
-                                              ),
-                                              IconButton(
-                                                icon: const Icon(
-                                                  Icons.delete_outline,
-                                                  size: 20,
-                                                  color: Colors.white54,
-                                                ),
-                                                onPressed: () {
-                                                  setState(() {
-                                                    items.removeAt(index);
-                                                  });
-                                                  saveAllMedia();
-                                                },
-                                              ),
-                                            ],
-                                          ),
-                                          if (desc.isNotEmpty) ...[
-                                            const SizedBox(height: 6),
-                                            Text(
-                                              desc,
-                                              style: TextStyle(
-                                                color: appTheme.muted,
-                                                fontSize: 13,
-                                                height: 1.35,
-                                              ),
-                                            ),
-                                          ],
-                                          const SizedBox(height: 12),
-                                          Row(
-                                            children: [
-                                              if (url.isNotEmpty)
-                                                Expanded(
-                                                  child: FilledButton.icon(
-                                                    style:
-                                                        FilledButton.styleFrom(
-                                                      backgroundColor:
-                                                          appTheme.purple,
-                                                    ),
-                                                    onPressed: () {
-                                                      deviceChannel
-                                                          .invokeMethod(
-                                                        'openUrl',
-                                                        {'url': url},
-                                                      );
-                                                    },
-                                                    icon: const Icon(
-                                                      Icons.play_circle_outline,
-                                                      size: 18,
-                                                    ),
-                                                    label: const Text(
-                                                      'Assistir Vídeo',
-                                                    ),
-                                                  ),
-                                                ),
-                                              if (url.isNotEmpty &&
-                                                  desc.isNotEmpty)
-                                                const SizedBox(width: 8),
-                                              if (desc.isNotEmpty)
-                                                OutlinedButton.icon(
-                                                  onPressed: () {
-                                                    Clipboard.setData(
-                                                      ClipboardData(text: desc),
-                                                    );
-                                                    ScaffoldMessenger.of(
-                                                      context,
-                                                    ).showSnackBar(
-                                                      const SnackBar(
-                                                        content: Text(
-                                                          'Configuração copiada!',
-                                                        ),
-                                                      ),
-                                                    );
-                                                  },
-                                                  icon: Icon(
-                                                    Icons.copy,
-                                                    size: 16,
-                                                    color: appTheme.magenta,
-                                                  ),
-                                                  label: const Text('Copiar'),
-                                                ),
-                                            ],
-                                          ),
-                                        ],
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                              );
-                            },
-                          ),
-              );
+              return Scaffold(backgroundColor: appTheme.background, appBar: AppBar(backgroundColor: appTheme.background, title: Text(widget.categoryTitle), actions: [
+                IconButton(onPressed: loadVideos, tooltip: 'Atualizar', icon: Icon(Icons.refresh, color: appTheme.magenta)),
+                IconButton(onPressed: () async { if (!adminUnlocked) { await mostrarUnlockAdmin(context); if (mounted) setState(() {}); } }, tooltip: 'Area do Dono', icon: Icon(adminUnlocked ? Icons.lock_open : Icons.lock_outline, color: appTheme.magenta)),
+                if (adminUnlocked) IconButton(onPressed: showSyncModal, tooltip: 'Sincronizar', icon: Icon(Icons.cloud_upload_outlined, color: appTheme.magenta)),
+              ]), floatingActionButton: adminUnlocked ? FloatingActionButton.extended(backgroundColor: appTheme.purple, foregroundColor: Colors.white, onPressed: showAddVideoModal, icon: const Icon(Icons.video_call_rounded), label: const Text('Adicionar Video')) : null, body: loading ? Center(child: CircularProgressIndicator(color: appTheme.magenta)) : items.isEmpty ? Center(child: Padding(padding: const EdgeInsets.all(24), child: Column(mainAxisSize: MainAxisSize.min, children: [
+                Icon(Icons.ondemand_video_rounded, color: appTheme.magenta, size: 58),
+                const SizedBox(height: 16),
+                Text('Nenhum video em ${widget.categoryTitle}', textAlign: TextAlign.center, style: const TextStyle(fontSize: 19, fontWeight: FontWeight.bold)),
+                const SizedBox(height: 8),
+                Text(adminUnlocked ? 'Toque em Adicionar Video e escolha da galeria.' : 'Aguardando videos do dono.', textAlign: TextAlign.center, style: TextStyle(color: appTheme.muted)),
+              ]))) : ListView.builder(padding: const EdgeInsets.fromLTRB(16, 12, 16, 90), itemCount: items.length, itemBuilder: (context, index) {
+                final item = items[index];
+                final url = item['url'] ?? '';
+                final desc = item['desc'] ?? '';
+                final isVideo = isVideoItem(item);
+                return Container(margin: const EdgeInsets.only(bottom: 14), decoration: BoxDecoration(color: appTheme.cardColor, borderRadius: BorderRadius.circular(12), border: Border.all(color: appTheme.borderColor)), child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  InkWell(borderRadius: const BorderRadius.vertical(top: Radius.circular(12)), onTap: url.isNotEmpty ? () => openItem(item) : null, child: Container(height: 135, width: double.infinity, decoration: BoxDecoration(borderRadius: const BorderRadius.vertical(top: Radius.circular(12)), gradient: LinearGradient(colors: [appTheme.purple.withOpacity(0.32), const Color(0xFF151022)])), child: Center(child: Container(width: 56, height: 56, decoration: BoxDecoration(color: appTheme.purple, shape: BoxShape.circle, boxShadow: [BoxShadow(color: appTheme.magenta.withOpacity(0.45), blurRadius: 16)]), child: const Icon(Icons.play_arrow_rounded, color: Colors.white, size: 36))))),
+                  Padding(padding: const EdgeInsets.all(14), child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                    Row(children: [
+                      Expanded(child: Text(item['title'] ?? '', style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w800))),
+                      if (adminUnlocked) IconButton(icon: const Icon(Icons.delete_outline, size: 20, color: Colors.white54), onPressed: () { setState(() { items.removeAt(index); }); saveAllMedia(); pushToGitHub(); }),
+                    ]),
+                    if (isVideo) Container(padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3), decoration: BoxDecoration(color: appTheme.purple.withOpacity(0.2), borderRadius: BorderRadius.circular(6)), child: Text('VIDEO DA GALERIA', style: TextStyle(color: appTheme.magenta, fontSize: 9, fontWeight: FontWeight.bold))),
+                    if (desc.isNotEmpty) ...[const SizedBox(height: 6), Text(desc, style: TextStyle(color: appTheme.muted, fontSize: 13, height: 1.35))],
+                    const SizedBox(height: 12),
+                    Row(children: [
+                      if (url.isNotEmpty) Expanded(child: FilledButton.icon(style: FilledButton.styleFrom(backgroundColor: appTheme.purple), onPressed: () => openItem(item), icon: const Icon(Icons.play_circle_outline, size: 18), label: Text(isVideo ? 'Assistir Video' : 'Abrir Link'))),
+                      if (url.isNotEmpty && desc.isNotEmpty) const SizedBox(width: 8),
+                      if (desc.isNotEmpty) OutlinedButton.icon(onPressed: () { Clipboard.setData(ClipboardData(text: desc)); ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Configuracao copiada!'))); }, icon: Icon(Icons.copy, size: 16, color: appTheme.magenta), label: const Text('Copiar')),
+                    ]),
+                  ])),
+                ]));
+              }));
             }
           }
-
+          class VideoPlayerPage extends StatefulWidget {
+            final String url;
+            final String title;
+            const VideoPlayerPage({super.key, required this.url, required this.title});
+            @override
+            State<VideoPlayerPage> createState() => _VideoPlayerPageState();
+          }
+          class _VideoPlayerPageState extends State<VideoPlayerPage> {
+            VideoPlayerController? controller;
+            bool initialized = false;
+            String? error;
+            @override
+            void initState() { super.initState(); _init(); }
+            Future<void> _init() async {
+              try {
+                controller = VideoPlayerController.networkUrl(Uri.parse(widget.url));
+                await controller!.initialize();
+                if (!mounted) return;
+                setState(() { initialized = true; controller!.play(); });
+                controller!.addListener(() { if (mounted) setState(() {}); });
+              } catch (e) { if (mounted) setState(() => error = 'Erro ao carregar video: $e'); }
+            }
+            @override
+            void dispose() { controller?.dispose(); super.dispose(); }
+            @override
+            Widget build(BuildContext context) {
+              return Scaffold(backgroundColor: Colors.black, appBar: AppBar(backgroundColor: Colors.black, title: Text(widget.title, maxLines: 1, overflow: TextOverflow.ellipsis)), body: Center(child: error != null ? Text(error!, style: const TextStyle(color: Colors.white)) : !initialized ? CircularProgressIndicator(color: appTheme.magenta) : AspectRatio(aspectRatio: controller!.value.aspectRatio, child: Stack(children: [VideoPlayer(controller!), Positioned(bottom: 0, left: 0, right: 0, child: VideoProgressIndicator(controller!, allowScrubbing: true, colors: VideoProgressColors(playedColor: appTheme.magenta)))]))), floatingActionButton: initialized ? FloatingActionButton(onPressed: () { setState(() { controller!.value.isPlaying ? controller!.pause() : controller!.play(); }); }, child: Icon(controller!.value.isPlaying ? Icons.pause : Icons.play_arrow)) : null);
+            }
+          }
           class AccountPage extends StatefulWidget {
             const AccountPage({super.key});
-
             @override
             State<AccountPage> createState() => _AccountPageState();
           }
-
           class _AccountPageState extends State<AccountPage> {
             final nameCtrl = TextEditingController();
             final emailCtrl = TextEditingController();
             final passCtrl = TextEditingController();
-
             bool isRegisterMode = true;
             Map<String, dynamic>? savedAccount;
-
             @override
-            void initState() {
-              super.initState();
-              loadSaved();
-            }
-
+            void initState() { super.initState(); loadSaved(); }
             Future<void> loadSaved() async {
               try {
-                final raw = await deviceChannel.invokeMethod<String>(
-                  'loadString',
-                  {'key': 'user_account'},
-                );
+                final raw = await deviceChannel.invokeMethod<String>('loadString', {'key': 'user_account'});
                 if (raw != null && raw.isNotEmpty) {
                   final map = jsonDecode(raw) as Map<String, dynamic>;
                   if (!mounted) return;
-                  setState(() {
-                    savedAccount = map;
-                    isRegisterMode = false;
-                  });
+                  setState(() { savedAccount = map; isRegisterMode = false; });
                 }
               } catch (_) {}
             }
-
             Future<void> submit() async {
               final name = nameCtrl.text.trim();
               final email = emailCtrl.text.trim();
               final pass = passCtrl.text;
-
-              if (email.isEmpty || pass.isEmpty || (isRegisterMode && name.isEmpty)) {
-                ScaffoldMessenger.of(context).showSnackBar(
-                  const SnackBar(content: Text('Preencha todos os campos.')),
-                );
-                return;
-              }
-
+              if (email.isEmpty || pass.isEmpty || (isRegisterMode && name.isEmpty)) { ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Preencha todos os campos.'))); return; }
               if (isRegisterMode) {
-                final account = {
-                  'name': name,
-                  'email': email,
-                  'pass': pass,
-                  'logged': true,
-                };
-                await deviceChannel.invokeMethod('saveString', {
-                  'key': 'user_account',
-                  'value': jsonEncode(account),
-                });
+                final account = {'name': name, 'email': email, 'pass': pass, 'logged': true};
+                await deviceChannel.invokeMethod('saveString', {'key': 'user_account', 'value': jsonEncode(account)});
                 if (!mounted) return;
                 setState(() => savedAccount = account);
-                ScaffoldMessenger.of(context).showSnackBar(
-                  const SnackBar(content: Text('Conta cadastrada com sucesso!')),
-                );
+                ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Conta cadastrada com sucesso!')));
               } else {
-                if (savedAccount != null &&
-                    savedAccount!['email'] == email &&
-                    savedAccount!['pass'] == pass) {
+                if (savedAccount != null && savedAccount!['email'] == email && savedAccount!['pass'] == pass) {
                   savedAccount!['logged'] = true;
-                  await deviceChannel.invokeMethod('saveString', {
-                    'key': 'user_account',
-                    'value': jsonEncode(savedAccount),
-                  });
+                  await deviceChannel.invokeMethod('saveString', {'key': 'user_account', 'value': jsonEncode(savedAccount)});
                   if (!mounted) return;
                   setState(() {});
-                } else {
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(content: Text('E-mail ou senha incorretos.')),
-                  );
-                }
+                } else { ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('E-mail ou senha incorretos.'))); }
               }
             }
-
             Future<void> logout() async {
               if (savedAccount == null) return;
               savedAccount!['logged'] = false;
-              await deviceChannel.invokeMethod('saveString', {
-                'key': 'user_account',
-                'value': jsonEncode(savedAccount),
-              });
+              await deviceChannel.invokeMethod('saveString', {'key': 'user_account', 'value': jsonEncode(savedAccount)});
               if (!mounted) return;
               setState(() {});
             }
-
             @override
-            void dispose() {
-              nameCtrl.dispose();
-              emailCtrl.dispose();
-              passCtrl.dispose();
-              super.dispose();
-            }
-
+            void dispose() { nameCtrl.dispose(); emailCtrl.dispose(); passCtrl.dispose(); super.dispose(); }
             @override
             Widget build(BuildContext context) {
               final logged = savedAccount?['logged'] == true;
-
-              return Scaffold(
-                backgroundColor: appTheme.background,
-                appBar: AppBar(
-                  backgroundColor: appTheme.background,
-                  title: const Text('Minha Conta'),
-                ),
-                body: ListView(
-                  padding: const EdgeInsets.all(20),
-                  children: [
-                    Container(
-                      padding: const EdgeInsets.all(20),
-                      decoration: BoxDecoration(
-                        color: appTheme.cardColor,
-                        borderRadius: BorderRadius.circular(14),
-                        border: Border.all(color: appTheme.borderColor),
-                      ),
-                      child: logged
-                          ? Column(
-                              children: [
-                                CircleAvatar(
-                                  radius: 36,
-                                  backgroundColor:
-                                      appTheme.purple.withOpacity(0.2),
-                                  child: Icon(
-                                    Icons.person,
-                                    color: appTheme.magenta,
-                                    size: 40,
-                                  ),
-                                ),
-                                const SizedBox(height: 14),
-                                Text(
-                                  savedAccount?['name'] as String? ?? 'Jogador',
-                                  style: const TextStyle(
-                                    fontSize: 22,
-                                    fontWeight: FontWeight.w800,
-                                  ),
-                                ),
-                                const SizedBox(height: 4),
-                                Text(
-                                  savedAccount?['email'] as String? ?? '',
-                                  style: TextStyle(color: appTheme.muted),
-                                ),
-                                const SizedBox(height: 22),
-                                SizedBox(
-                                  width: double.infinity,
-                                  child: OutlinedButton(
-                                    onPressed: logout,
-                                    child: const Text('Sair da Conta'),
-                                  ),
-                                ),
-                              ],
-                            )
-                          : Column(
-                              crossAxisAlignment: CrossAxisAlignment.stretch,
-                              children: [
-                                Text(
-                                  isRegisterMode
-                                      ? 'Cadastrar Conta'
-                                      : 'Entrar na Conta',
-                                  textAlign: TextAlign.center,
-                                  style: const TextStyle(
-                                    fontSize: 22,
-                                    fontWeight: FontWeight.w800,
-                                  ),
-                                ),
-                                const SizedBox(height: 18),
-                                if (isRegisterMode) ...[
-                                  TextField(
-                                    controller: nameCtrl,
-                                    decoration: const InputDecoration(
-                                      labelText: 'Seu Nome / Nick',
-                                      border: OutlineInputBorder(),
-                                    ),
-                                  ),
-                                  const SizedBox(height: 12),
-                                ],
-                                TextField(
-                                  controller: emailCtrl,
-                                  keyboardType: TextInputType.emailAddress,
-                                  decoration: const InputDecoration(
-                                    labelText: 'Gmail / E-mail',
-                                    border: OutlineInputBorder(),
-                                  ),
-                                ),
-                                const SizedBox(height: 12),
-                                TextField(
-                                  controller: passCtrl,
-                                  obscureText: true,
-                                  decoration: const InputDecoration(
-                                    labelText: 'Senha',
-                                    border: OutlineInputBorder(),
-                                  ),
-                                ),
-                                const SizedBox(height: 18),
-                                FilledButton(
-                                  style: FilledButton.styleFrom(
-                                    backgroundColor: appTheme.purple,
-                                    padding: const EdgeInsets.symmetric(
-                                      vertical: 14,
-                                    ),
-                                  ),
-                                  onPressed: submit,
-                                  child: Text(
-                                    isRegisterMode ? 'Cadastrar' : 'Entrar',
-                                    style: const TextStyle(
-                                      fontWeight: FontWeight.bold,
-                                    ),
-                                  ),
-                                ),
-                                const SizedBox(height: 10),
-                                TextButton(
-                                  onPressed: () {
-                                    setState(() {
-                                      isRegisterMode = !isRegisterMode;
-                                    });
-                                  },
-                                  child: Text(
-                                    isRegisterMode
-                                        ? 'Já tem uma conta? Toque para Entrar'
-                                        : 'Criar uma nova conta',
-                                  ),
-                                ),
-                              ],
-                            ),
-                    ),
-                  ],
-                ),
-              );
+              return Scaffold(backgroundColor: appTheme.background, appBar: AppBar(backgroundColor: appTheme.background, title: const Text('Minha Conta')), body: ListView(padding: const EdgeInsets.all(20), children: [
+                Container(padding: const EdgeInsets.all(20), decoration: BoxDecoration(color: appTheme.cardColor, borderRadius: BorderRadius.circular(14), border: Border.all(color: appTheme.borderColor)), child: logged ? Column(children: [
+                  ClipOval(child: Image.asset('assets/logo.png', width: 72, height: 72, fit: BoxFit.cover)),
+                  const SizedBox(height: 14),
+                  Text(savedAccount?['name'] as String? ?? 'Jogador', style: const TextStyle(fontSize: 22, fontWeight: FontWeight.w800)),
+                  const SizedBox(height: 4),
+                  Text(savedAccount?['email'] as String? ?? '', style: TextStyle(color: appTheme.muted)),
+                  const SizedBox(height: 22),
+                  SizedBox(width: double.infinity, child: OutlinedButton(onPressed: logout, child: const Text('Sair da Conta'))),
+                ]) : Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+                  ClipOval(child: Image.asset('assets/logo.png', width: 72, height: 72, fit: BoxFit.cover)),
+                  const SizedBox(height: 14),
+                  Text(isRegisterMode ? 'Cadastrar Conta' : 'Entrar na Conta', textAlign: TextAlign.center, style: const TextStyle(fontSize: 22, fontWeight: FontWeight.w800)),
+                  const SizedBox(height: 18),
+                  if (isRegisterMode) ...[TextField(controller: nameCtrl, decoration: const InputDecoration(labelText: 'Seu Nome / Nick', border: OutlineInputBorder())), const SizedBox(height: 12)],
+                  TextField(controller: emailCtrl, keyboardType: TextInputType.emailAddress, decoration: const InputDecoration(labelText: 'Gmail / E-mail', border: OutlineInputBorder())),
+                  const SizedBox(height: 12),
+                  TextField(controller: passCtrl, obscureText: true, decoration: const InputDecoration(labelText: 'Senha', border: OutlineInputBorder())),
+                  const SizedBox(height: 18),
+                  FilledButton(style: FilledButton.styleFrom(backgroundColor: appTheme.purple, padding: const EdgeInsets.symmetric(vertical: 14)), onPressed: submit, child: Text(isRegisterMode ? 'Cadastrar' : 'Entrar', style: const TextStyle(fontWeight: FontWeight.bold))),
+                  const SizedBox(height: 10),
+                  TextButton(onPressed: () { setState(() { isRegisterMode = !isRegisterMode; }); }, child: Text(isRegisterMode ? 'Ja tem uma conta? Toque para Entrar' : 'Criar uma nova conta')),
+                ])),
+              ]));
             }
           }
           DART
-
       - name: Gerar APK
         working-directory: pureza_app
         env:
@@ -2312,7 +982,6 @@ jobs:
             sleep 15
           done
           exit 1
-
       - name: Disponibilizar APK
         uses: actions/upload-artifact@v4
         with:
