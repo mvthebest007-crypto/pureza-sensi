@@ -33,7 +33,6 @@ jobs:
 
           mkdir -p pureza_app/assets
           cp logo.png pureza_app/assets/logo.png
-
           python3 -m pip install Pillow
 
           python3 - <<'PY'
@@ -51,14 +50,13 @@ jobs:
           pubspec.write_text(texto)
 
           imagem = Image.open("logo.png").convert("RGB")
-          tamanhos = {
+          for densidade, tamanho in {
               "mdpi": 48,
               "hdpi": 72,
               "xhdpi": 96,
               "xxhdpi": 144,
               "xxxhdpi": 192,
-          }
-          for densidade, tamanho in tamanhos.items():
+          }.items():
               logo = imagem.copy()
               logo.thumbnail((tamanho, tamanho))
               icone = Image.new("RGB", (tamanho, tamanho), "black")
@@ -85,11 +83,30 @@ jobs:
           import android.os.Environment
           import android.os.StatFs
           import android.provider.Settings
+          import android.util.Base64
           import io.flutter.embedding.android.FlutterActivity
           import io.flutter.embedding.engine.FlutterEngine
           import io.flutter.plugin.common.MethodChannel
+          import java.security.MessageDigest
+          import java.security.SecureRandom
+          import javax.crypto.SecretKeyFactory
+          import javax.crypto.spec.PBEKeySpec
 
           class MainActivity : FlutterActivity() {
+              private val prefs by lazy {
+                  getSharedPreferences("pureza_perfil", Context.MODE_PRIVATE)
+              }
+
+              private fun hash(senha: String, salt: ByteArray): ByteArray {
+                  val spec = PBEKeySpec(senha.toCharArray(), salt, 120000, 256)
+                  return try {
+                      SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256")
+                          .generateSecret(spec).encoded
+                  } finally {
+                      spec.clearPassword()
+                  }
+              }
+
               override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
                   super.configureFlutterEngine(flutterEngine)
 
@@ -97,14 +114,18 @@ jobs:
                       flutterEngine.dartExecutor.binaryMessenger,
                       "pureza/device"
                   ).setMethodCallHandler { call, result ->
-                      when (call.method) {
-                          "info" -> {
-                              try {
-                                  val manager = getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
+                      try {
+                          when (call.method) {
+                              "info" -> {
+                                  val manager = getSystemService(
+                                      Context.ACTIVITY_SERVICE
+                                  ) as ActivityManager
                                   val memory = ActivityManager.MemoryInfo()
                                   manager.getMemoryInfo(memory)
 
-                                  val storage = StatFs(Environment.getDataDirectory().path)
+                                  val storage = StatFs(
+                                      Environment.getDataDirectory().path
+                                  )
                                   val battery = registerReceiver(
                                       null,
                                       IntentFilter(Intent.ACTION_BATTERY_CHANGED)
@@ -118,30 +139,112 @@ jobs:
                                           "ramTotal" to memory.totalMem,
                                           "ramUsed" to (memory.totalMem - memory.availMem),
                                           "storageTotal" to storage.totalBytes,
-                                          "storageUsed" to (storage.totalBytes - storage.availableBytes),
+                                          "storageUsed" to (
+                                              storage.totalBytes - storage.availableBytes
+                                          ),
                                           "batteryTemp" to if (temp >= 0) temp / 10.0 else null
                                       )
                                   )
-                              } catch (e: Exception) {
-                                  result.error("INFO_ERROR", e.message, null)
                               }
-                          }
 
-                          "storage" -> {
-                              try {
-                                  startActivity(Intent(Settings.ACTION_INTERNAL_STORAGE_SETTINGS))
-                                  result.success(true)
-                              } catch (e: Exception) {
+                              "storage" -> {
                                   try {
+                                      startActivity(
+                                          Intent(Settings.ACTION_INTERNAL_STORAGE_SETTINGS)
+                                      )
+                                  } catch (e: Exception) {
                                       startActivity(Intent(Settings.ACTION_SETTINGS))
-                                      result.success(true)
-                                  } catch (err: Exception) {
-                                      result.error("SETTINGS_ERROR", err.message, null)
+                                  }
+                                  result.success(true)
+                              }
+
+                              "hasProfile" -> {
+                                  result.success(prefs.contains("hash"))
+                              }
+
+                              "register" -> {
+                                  if (prefs.contains("hash")) {
+                                      result.error(
+                                          "EXISTS",
+                                          "Já existe um perfil neste celular.",
+                                          null
+                                      )
+                                  } else {
+                                      val nome = call.argument<String>("nome") ?: ""
+                                      val email = call.argument<String>("email") ?: ""
+                                      val senha = call.argument<String>("senha") ?: ""
+
+                                      if (nome.isBlank() || email.isBlank() || senha.length < 8) {
+                                          result.error(
+                                              "INVALID",
+                                              "Preencha os dados e use uma senha de pelo menos 8 caracteres.",
+                                              null
+                                          )
+                                      } else {
+                                          val salt = ByteArray(16)
+                                          SecureRandom().nextBytes(salt)
+                                          val senhaHash = hash(senha, salt)
+
+                                          val salvo = prefs.edit()
+                                              .putString("nome", nome)
+                                              .putString("email", email)
+                                              .putString(
+                                                  "salt",
+                                                  Base64.encodeToString(salt, Base64.NO_WRAP)
+                                              )
+                                              .putString(
+                                                  "hash",
+                                                  Base64.encodeToString(senhaHash, Base64.NO_WRAP)
+                                              )
+                                              .commit()
+
+                                          if (salvo) {
+                                              result.success(true)
+                                          } else {
+                                              result.error(
+                                                  "SAVE_ERROR",
+                                                  "Não foi possível salvar o perfil.",
+                                                  null
+                                              )
+                                          }
+                                      }
                                   }
                               }
-                          }
 
-                          else -> result.notImplemented()
+                              "login" -> {
+                                  val email = call.argument<String>("email") ?: ""
+                                  val senha = call.argument<String>("senha") ?: ""
+                                  val emailSalvo = prefs.getString("email", "") ?: ""
+                                  val saltTexto = prefs.getString("salt", null)
+                                  val hashTexto = prefs.getString("hash", null)
+
+                                  if (saltTexto == null || hashTexto == null) {
+                                      result.success(null)
+                                  } else {
+                                      val salt = Base64.decode(saltTexto, Base64.NO_WRAP)
+                                      val esperado = Base64.decode(hashTexto, Base64.NO_WRAP)
+                                      val informado = hash(senha, salt)
+
+                                      if (
+                                          email.equals(emailSalvo, ignoreCase = true) &&
+                                          MessageDigest.isEqual(esperado, informado)
+                                      ) {
+                                          result.success(
+                                              mapOf(
+                                                  "nome" to prefs.getString("nome", ""),
+                                                  "email" to emailSalvo
+                                              )
+                                          )
+                                      } else {
+                                          result.success(null)
+                                      }
+                                  }
+                              }
+
+                              else -> result.notImplemented()
+                          }
+                      } catch (e: Exception) {
+                          result.error("ERROR", e.message, null)
                       }
                   }
               }
@@ -156,7 +259,7 @@ jobs:
 
           const purple = Color(0xFFB11CFF);
           const background = Color(0xFF07040B);
-          const channel = MethodChannel('pureza/device');
+          const device = MethodChannel('pureza/device');
 
           void main() {
             WidgetsFlutterBinding.ensureInitialized();
@@ -201,18 +304,12 @@ jobs:
           }
 
           const options = <Option>[
-            Option(Icons.my_location, 'Minha Sensi',
-                'Ajuste sua sensibilidade'),
-            Option(Icons.rocket_launch, 'Otimização',
-                'Opções para seu jogo'),
-            Option(Icons.phone_android, 'Meu celular',
-                'Conheça seu aparelho'),
-            Option(Icons.near_me, 'Minha Seta',
-                'Personalize sua seta'),
-            Option(Icons.tune, 'Configurações da Mira',
-                'Ajustes para sua mira'),
-            Option(Icons.info_outline, 'Sobre o App',
-                'Conheça o Pureza Sensi'),
+            Option(Icons.my_location, 'Minha Sensi', 'Ajuste sua sensibilidade'),
+            Option(Icons.rocket_launch, 'Otimização', 'Opções para seu jogo'),
+            Option(Icons.phone_android, 'Meu celular', 'Conheça seu aparelho'),
+            Option(Icons.near_me, 'Minha Seta', 'Personalize sua seta'),
+            Option(Icons.tune, 'Configurações da Mira', 'Ajustes para sua mira'),
+            Option(Icons.info_outline, 'Sobre o App', 'Conheça o Pureza Sensi'),
           ];
 
           void openPage(BuildContext context, Widget page) {
@@ -443,10 +540,7 @@ jobs:
                               Icons.bar_chart,
                               'Desempenho',
                               false,
-                              () => openPage(
-                                context,
-                                const PerformancePage(),
-                              ),
+                              () => openPage(context, const PerformancePage()),
                             ),
                             bottomButton(
                               Icons.person,
@@ -641,56 +735,232 @@ jobs:
             }
           }
 
-          class ProfilePage extends StatelessWidget {
+          class ProfilePage extends StatefulWidget {
             const ProfilePage({super.key});
+
+            @override
+            State<ProfilePage> createState() => _ProfilePageState();
+          }
+
+          class _ProfilePageState extends State<ProfilePage> {
+            final nome = TextEditingController();
+            final email = TextEditingController();
+            final senha = TextEditingController();
+
+            bool carregando = true;
+            bool existe = false;
+            bool cadastrado = false;
+            String? nomeEntrou;
+            String? emailEntrou;
+
+            @override
+            void initState() {
+              super.initState();
+              verificar();
+            }
+
+            Future<void> verificar() async {
+              try {
+                final tem = await device.invokeMethod<bool>('hasProfile');
+                if (!mounted) return;
+                setState(() {
+                  existe = tem ?? false;
+                  carregando = false;
+                });
+              } catch (_) {
+                if (!mounted) return;
+                setState(() => carregando = false);
+                aviso('Não foi possível verificar o perfil.');
+              }
+            }
+
+            void aviso(String texto) {
+              ScaffoldMessenger.of(context).showSnackBar(
+                SnackBar(content: Text(texto)),
+              );
+            }
+
+            Future<void> enviar() async {
+              final nomeTexto = nome.text.trim();
+              final emailTexto = email.text.trim();
+              final senhaTexto = senha.text;
+
+              if (emailTexto.isEmpty || senhaTexto.isEmpty) {
+                aviso('Preencha o e-mail e a senha.');
+                return;
+              }
+
+              if (!existe && nomeTexto.isEmpty) {
+                aviso('Digite seu nome.');
+                return;
+              }
+
+              if (!existe && senhaTexto.length < 8) {
+                aviso('Use uma senha com pelo menos 8 caracteres.');
+                return;
+              }
+
+              setState(() => carregando = true);
+
+              try {
+                if (!existe) {
+                  await device.invokeMethod('register', {
+                    'nome': nomeTexto,
+                    'email': emailTexto,
+                    'senha': senhaTexto,
+                  });
+
+                  if (!mounted) return;
+                  setState(() {
+                    existe = true;
+                    cadastrado = true;
+                    carregando = false;
+                  });
+                  senha.clear();
+                  aviso('Perfil criado! Agora entre com seu e-mail e senha.');
+                } else {
+                  final dados =
+                      await device.invokeMapMethod<String, dynamic>('login', {
+                    'email': emailTexto,
+                    'senha': senhaTexto,
+                  });
+
+                  if (!mounted) return;
+                  setState(() => carregando = false);
+
+                  if (dados == null) {
+                    aviso('E-mail ou senha incorretos.');
+                  } else {
+                    senha.clear();
+                    setState(() {
+                      nomeEntrou = dados['nome'] as String?;
+                      emailEntrou = dados['email'] as String?;
+                    });
+                  }
+                }
+              } on PlatformException catch (e) {
+                if (!mounted) return;
+                setState(() => carregando = false);
+                aviso(e.message ?? 'Ocorreu um erro.');
+              } catch (_) {
+                if (!mounted) return;
+                setState(() => carregando = false);
+                aviso('Ocorreu um erro no perfil.');
+              }
+            }
+
+            @override
+            void dispose() {
+              nome.dispose();
+              email.dispose();
+              senha.dispose();
+              super.dispose();
+            }
 
             @override
             Widget build(BuildContext context) {
               return Scaffold(
                 appBar: AppBar(title: const Text('Perfil')),
-                body: Center(
-                  child: Padding(
-                    padding: const EdgeInsets.all(24),
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        const Icon(
-                          Icons.account_circle,
-                          color: purple,
-                          size: 82,
-                        ),
-                        const SizedBox(height: 20),
-                        const Text(
-                          'Seu perfil',
-                          style: TextStyle(
-                            fontSize: 26,
-                            fontWeight: FontWeight.bold,
+                body: carregando
+                    ? const Center(child: CircularProgressIndicator())
+                    : ListView(
+                        padding: const EdgeInsets.all(24),
+                        children: [
+                          const Icon(
+                            Icons.account_circle,
+                            color: purple,
+                            size: 80,
                           ),
-                        ),
-                        const SizedBox(height: 12),
-                        const Text(
-                          'O login com Google será configurado em uma próxima etapa.',
-                          textAlign: TextAlign.center,
-                          style: TextStyle(color: Colors.white70),
-                        ),
-                        const SizedBox(height: 22),
-                        OutlinedButton.icon(
-                          onPressed: () {
-                            ScaffoldMessenger.of(context).showSnackBar(
-                              const SnackBar(
-                                content: Text(
-                                  'Login Google ainda não configurado.',
+                          const SizedBox(height: 18),
+                          if (nomeEntrou != null) ...[
+                            Text(
+                              'Olá, $nomeEntrou!',
+                              textAlign: TextAlign.center,
+                              style: const TextStyle(
+                                fontSize: 24,
+                                fontWeight: FontWeight.bold,
+                              ),
+                            ),
+                            const SizedBox(height: 8),
+                            Text(
+                              emailEntrou ?? '',
+                              textAlign: TextAlign.center,
+                              style: const TextStyle(color: Colors.white70),
+                            ),
+                            const SizedBox(height: 24),
+                            OutlinedButton(
+                              onPressed: () {
+                                setState(() {
+                                  nomeEntrou = null;
+                                  emailEntrou = null;
+                                });
+                              },
+                              child: const Text('Sair'),
+                            ),
+                          ] else ...[
+                            Text(
+                              existe ? 'Entrar no perfil' : 'Criar perfil local',
+                              textAlign: TextAlign.center,
+                              style: const TextStyle(
+                                fontSize: 24,
+                                fontWeight: FontWeight.bold,
+                              ),
+                            ),
+                            const SizedBox(height: 10),
+                            const Text(
+                              'Perfil salvo somente neste celular. '
+                              'Não há recuperação por e-mail. '
+                              'Ao desinstalar ou limpar os dados, ele pode ser perdido.',
+                              textAlign: TextAlign.center,
+                              style: TextStyle(color: Colors.white70),
+                            ),
+                            const SizedBox(height: 20),
+                            if (!existe) ...[
+                              TextField(
+                                controller: nome,
+                                decoration: const InputDecoration(
+                                  labelText: 'Nome',
+                                  border: OutlineInputBorder(),
                                 ),
                               ),
-                            );
-                          },
-                          icon: const Icon(Icons.login),
-                          label: const Text('Entrar com Google'),
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
+                              const SizedBox(height: 14),
+                            ],
+                            TextField(
+                              controller: email,
+                              keyboardType: TextInputType.emailAddress,
+                              autocorrect: false,
+                              decoration: const InputDecoration(
+                                labelText: 'E-mail',
+                                border: OutlineInputBorder(),
+                              ),
+                            ),
+                            const SizedBox(height: 14),
+                            TextField(
+                              controller: senha,
+                              obscureText: true,
+                              autocorrect: false,
+                              enableSuggestions: false,
+                              decoration: const InputDecoration(
+                                labelText: 'Senha',
+                                border: OutlineInputBorder(),
+                              ),
+                            ),
+                            const SizedBox(height: 18),
+                            FilledButton(
+                              onPressed: enviar,
+                              child: Text(existe ? 'Entrar' : 'Criar perfil'),
+                            ),
+                            if (cadastrado)
+                              const Padding(
+                                padding: EdgeInsets.only(top: 12),
+                                child: Text(
+                                  'Seu perfil foi criado neste celular.',
+                                  textAlign: TextAlign.center,
+                                ),
+                              ),
+                          ],
+                        ],
+                      ),
               );
             }
           }
@@ -725,7 +995,7 @@ jobs:
 
             Future<void> updateInfo() async {
               try {
-                final result = await channel.invokeMapMethod<Object?, Object?>(
+                final result = await device.invokeMapMethod<Object?, Object?>(
                   'info',
                 );
                 if (!mounted) return;
@@ -748,7 +1018,7 @@ jobs:
 
             Future<void> openStorage() async {
               try {
-                await channel.invokeMethod('storage');
+                await device.invokeMethod('storage');
               } catch (_) {
                 if (!mounted) return;
                 ScaffoldMessenger.of(context).showSnackBar(
@@ -873,7 +1143,7 @@ jobs:
                     FilledButton.icon(
                       onPressed: openStorage,
                       icon: const Icon(Icons.cleaning_services),
-                      label: const Text('Abrir limpeza do celular'),
+                      label: const Text('Boost: abrir armazenamento'),
                       style: FilledButton.styleFrom(
                         backgroundColor: purple,
                         foregroundColor: Colors.white,
@@ -882,9 +1152,9 @@ jobs:
                     ),
                     const SizedBox(height: 12),
                     const Text(
-                      'Abre as configurações do Android. '
-                      'Você escolhe o que limpar; o app não apaga '
-                      'arquivos de outros aplicativos automaticamente.',
+                      'Abre as configurações do Android para você escolher '
+                      'o que limpar. Não limpa outros aplicativos sozinho '
+                      'nem garante aumento de FPS.',
                       textAlign: TextAlign.center,
                       style: TextStyle(color: Colors.white60),
                     ),
