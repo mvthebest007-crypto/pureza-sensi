@@ -1,0 +1,201 @@
+name: Gerar APK Pureza Sensi
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/apk.yml'
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Baixar repositorio
+        uses: actions/checkout@v4
+
+      - name: Instalar Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Instalar Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+
+      - name: Criar aplicativo
+        run: |
+          flutter create --platforms=android --org com.purezasensi pureza_app
+          cat > pureza_app/lib/main.dart <<'DART'
+          import 'package:flutter/material.dart';
+
+          void main() => runApp(const PurezaApp());
+
+          class PurezaApp extends StatelessWidget {
+            const PurezaApp({super.key});
+
+            @override
+            Widget build(BuildContext context) {
+              const pink = Color(0xFFFF36B7);
+              return MaterialApp(
+                debugShowCheckedModeBanner: false,
+                title: 'Pureza Sensi',
+                theme: ThemeData(
+                  brightness: Brightness.dark,
+                  scaffoldBackgroundColor: const Color(0xFF0D0B12),
+                  colorScheme: ColorScheme.fromSeed(
+                    seedColor: pink,
+                    brightness: Brightness.dark,
+                  ),
+                  useMaterial3: true,
+                ),
+                home: const Home(),
+              );
+            }
+          }
+
+          class Home extends StatelessWidget {
+            const Home({super.key});
+
+            void mostrar(BuildContext context, String titulo) {
+              showDialog(
+                context: context,
+                builder: (context) => AlertDialog(
+                  title: Text(titulo),
+                  content: const Text(
+                    'Esta área ainda está em desenvolvimento. '
+                    'Nenhuma alteração foi feita no celular.',
+                  ),
+                  actions: [
+                    TextButton(
+                      onPressed: () => Navigator.pop(context),
+                      child: const Text('OK'),
+                    ),
+                  ],
+                ),
+              );
+            }
+
+            @override
+            Widget build(BuildContext context) {
+              const pink = Color(0xFFFF36B7);
+              final itens = <(IconData, String, String)>[
+                (Icons.tune, 'Sensibilidade', 'Suas configurações de jogo'),
+                (Icons.sports_esports, 'Jogos', 'Perfis para seus jogos'),
+                (Icons.phone_android, 'Celular', 'Ajustes do aparelho'),
+                (Icons.battery_charging_full, 'Bateria', 'Dicas de energia'),
+                (Icons.cleaning_services, 'Limpeza', 'Opções de organização'),
+                (Icons.palette, 'Personalizar', 'Visual do aplicativo'),
+              ];
+
+              return Scaffold(
+                appBar: AppBar(
+                  backgroundColor: const Color(0xFF0D0B12),
+                  title: const Text(
+                    'PUREZA SENSI',
+                    style: TextStyle(
+                      color: pink,
+                      fontWeight: FontWeight.w900,
+                      letterSpacing: 1.5,
+                    ),
+                  ),
+                ),
+                body: ListView(
+                  padding: const EdgeInsets.all(20),
+                  children: [
+                    const SizedBox(height: 8),
+                    const Text(
+                      'Visão geral',
+                      style: TextStyle(
+                        fontSize: 28,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    const Text(
+                      'Bem-vindo ao seu painel gamer.',
+                      style: TextStyle(color: Colors.grey),
+                    ),
+                    const SizedBox(height: 24),
+                    Container(
+                      padding: const EdgeInsets.all(20),
+                      decoration: BoxDecoration(
+                        gradient: const LinearGradient(
+                          colors: [Color(0xFF72145D), Color(0xFF221020)],
+                        ),
+                        borderRadius: BorderRadius.circular(18),
+                        border: Border.all(color: pink.withValues(alpha: 0.5)),
+                      ),
+                      child: const Row(
+                        children: [
+                          Icon(Icons.bolt, color: pink, size: 40),
+                          SizedBox(width: 14),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  'PUREZA BOOST',
+                                  style: TextStyle(
+                                    fontSize: 18,
+                                    fontWeight: FontWeight.bold,
+                                  ),
+                                ),
+                                SizedBox(height: 4),
+                                Text('Em breve', style: TextStyle(color: Colors.white70)),
+                              ],
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 28),
+                    const Text(
+                      'CONFIGURAÇÕES',
+                      style: TextStyle(
+                        color: Colors.grey,
+                        fontWeight: FontWeight.bold,
+                        letterSpacing: 1.2,
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    ...itens.map((item) => Card(
+                      color: const Color(0xFF19151F),
+                      margin: const EdgeInsets.only(bottom: 10),
+                      child: ListTile(
+                        contentPadding: const EdgeInsets.all(12),
+                        leading: Icon(item.$1, color: pink, size: 30),
+                        title: Text(
+                          item.$2,
+                          style: const TextStyle(fontWeight: FontWeight.bold),
+                        ),
+                        subtitle: Text(item.$3),
+                        trailing: const Icon(Icons.chevron_right, color: pink),
+                        onTap: () => mostrar(context, item.$2),
+                      ),
+                    )),
+                    const SizedBox(height: 12),
+                    const Text(
+                      'Versão inicial • Pureza Sensi',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(color: Colors.grey),
+                    ),
+                  ],
+                ),
+              );
+            }
+          }
+          DART
+          sed -i 's/android:label="pureza_app"/android:label="Pureza Sensi"/' pureza_app/android/app/src/main/AndroidManifest.xml
+
+      - name: Gerar APK
+        working-directory: pureza_app
+        run: flutter build apk --debug
+
+      - name: Disponibilizar APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: Pureza-Sensi-APK
+          path: pureza_app/build/app/outputs/flutter-apk/app-debug.apk
